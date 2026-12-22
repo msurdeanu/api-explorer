@@ -1,0 +1,34 @@
+{
+  "swagger": "2.0",
+  "info": {"title": "Old shop"},
+  "host": "old.shop.test",
+  "basePath": "/v1",
+  "schemes": ["https", "http"],
+  "consumes": ["application/json"],
+  "produces": ["application/json"],
+  "securityDefinitions": {"login": {"type": "basic"}},
+  "paths": {
+    "/orders": {
+      "post": {
+        "tags": ["orders"],
+        "parameters": [{"name": "body", "in": "body", "required": true, "schema": {"$ref": "#/definitions/Order"}}],
+        "responses": {"200": {"description": "Saved", "schema": {"$ref": "#/definitions/Order"}}}
+      },
+      "get": {
+        "tags": ["orders"],
+        "parameters": [
+          {"name": "states", "in": "query", "type": "array", "items": {"type": "string"}, "collectionFormat": "multi"},
+          {"name": "ids", "in": "query", "type": "array", "items": {"type": "string"}}
+        ],
+        "responses": {"200": {"description": "All"}}
+      }
+    },
+    "/files": {
+      "post": {
+        "parameters": [{"name": "upload", "in": "formData", "type": "file", "required": true}],
+        "responses": {"200": {"description": "Saved"}}
+      }
+    }
+  },
+  "definitions": {"Order": {"type": "object", "properties": {"total": {"type": "number", "example": 9.5}}}}
+}

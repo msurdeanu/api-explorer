@@ -1,0 +1,10 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="API Explorer" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="org.apiexplorer.Application" />
+    <module name="api-explorer" />
+    <option name="VM_PARAMETERS" value="--enable-native-access=ALL-UNNAMED -Xmx4g -XX:+UseCompactObjectHeaders" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

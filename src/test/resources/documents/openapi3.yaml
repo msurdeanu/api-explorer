@@ -1,0 +1,87 @@
+openapi: 3.1.0
+info: {title: Shop, version: "1.2"}
+servers:
+  - url: /api
+  - url: https://{region}.shop.test/api/
+    variables: {region: {default: eu}}
+security:
+  - token: []
+paths:
+  /customers/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, format: int64}, example: 7}
+      - {name: X-Trace, in: header, schema: {type: string}}
+    get:
+      tags: [customers]
+      operationId: findCustomer
+      summary: One customer
+      parameters:
+        - {name: X-Trace, in: header, required: true, schema: {type: string, default: abc}}
+      responses:
+        "200":
+          description: Found
+          content:
+            application/xml: {schema: {$ref: '#/components/schemas/Customer'}}
+            application/json: {schema: {$ref: '#/components/schemas/Customer'}}
+    delete:
+      tags: [customers]
+      security: []
+      responses: {"204": {description: Deleted}}
+  /customers:
+    get:
+      tags: [customers]
+      parameters:
+        - {name: pageable, in: query, required: true, schema: {$ref: '#/components/schemas/Pageable'}}
+        - {name: status, in: query, schema: {type: array, items: {type: string, enum: [NEW, OLD]}}}
+        - {name: ids, in: query, explode: false, schema: {type: array, items: {type: integer}}}
+      responses:
+        "200": {description: All}
+    post:
+      requestBody:
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/Customer'}}
+      responses: {"201": {description: Created}}
+  /photos:
+    post:
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [photo]
+              properties:
+                photo: {type: string, format: binary}
+                title: {type: string}
+                details: {$ref: '#/components/schemas/Address'}
+      responses: {}
+components:
+  securitySchemes:
+    token: {type: http, scheme: bearer}
+    key: {type: apiKey, in: query, name: api_key}
+  schemas:
+    Pageable:
+      type: object
+      properties:
+        page: {type: integer, default: 0}
+        sort: {type: array, items: {type: string}}
+    Address:
+      type: object
+      properties:
+        city: {type: string, examples: [Cluj]}
+    Person:
+      type: object
+      required: [name]
+      properties:
+        id: {type: integer, readOnly: true}
+        name: {type: [string, "null"]}
+        born: {type: string, format: date}
+    Customer:
+      description: Who buys
+      allOf:
+        - $ref: '#/components/schemas/Person'
+        - type: object
+          properties:
+            address:
+              anyOf: [{type: "null"}, {$ref: '#/components/schemas/Address'}]
+            friends: {type: array, items: {$ref: '#/components/schemas/Customer'}}
+            scores: {type: object, additionalProperties: {type: number}}

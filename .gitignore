@@ -1,0 +1,21 @@
+target/
+
+# Copies of the sources from before there was a repository
+backup/
+
+# IntelliJ IDEA imports the project from pom.xml. The shared run configurations are in .run/
+.idea/
+*.iml
+
+.settings
+.project
+.classpath
+.DS_Store
+
+# Left by a release made on this computer
+release.properties
+pom.xml.releaseBackup
+
+# The log, and the settings of one user
+*.log
+.claude/settings.local.json

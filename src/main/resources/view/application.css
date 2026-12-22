@@ -1,0 +1,286 @@
+.sidebar {
+    -fx-padding: 12px;
+    -fx-spacing: 10px;
+    -fx-background-color: -color-bg-subtle;
+}
+
+.sidebar .tree-view, .sidebar .tree-cell {
+    -fx-background-color: transparent;
+    -fx-border-width: 0;
+}
+
+.sidebar .tree-cell:filled:selected {
+    -fx-background-color: -color-accent-subtle;
+}
+
+.toolbar {
+    -fx-padding: 10px 16px;
+}
+
+.main-toolbar {
+    -fx-background-color: -color-bg-subtle;
+    -fx-border-color: transparent transparent -color-border-default transparent;
+}
+
+.response-bar, .body-bar, .trail {
+    -fx-padding: 6px 12px;
+}
+
+.trail .hyperlink {
+    -fx-padding: 2px 4px;
+}
+
+.trail .hyperlink:disabled {
+    -fx-text-fill: -color-fg-default;
+    -fx-font-weight: bold;
+    -fx-opacity: 1;
+}
+
+.parameter-form {
+    -fx-padding: 12px 16px;
+    -fx-hgap: 16px;
+    -fx-vgap: 10px;
+}
+
+.json-form {
+    -fx-padding: 0 0 12px 0;
+}
+
+.json-form .titled-pane > .content {
+    -fx-padding: 4px 0;
+}
+
+.json-form .hyperlink {
+    -fx-padding: 4px 16px;
+}
+
+.form-item {
+    -fx-padding: 4px 16px;
+}
+
+.form-card {
+    -fx-padding: 4px 0;
+    -fx-border-color: transparent transparent -color-border-muted transparent;
+}
+
+.form-card > HBox {
+    -fx-padding: 0 16px;
+}
+
+.notice-text {
+    -fx-text-fill: -color-warning-fg;
+}
+
+.parameter-name {
+    -fx-font-weight: bold;
+}
+
+.notice {
+    -fx-padding: 10px 16px;
+}
+
+.notice {
+    -fx-text-fill: -color-warning-fg;
+}
+
+.hint {
+    -fx-text-fill: -color-fg-muted;
+}
+
+.small {
+    -fx-font-size: 0.88em;
+}
+
+.failure {
+    -fx-text-fill: -color-danger-fg;
+}
+
+.code, .inner-cell, .value-cell, .json-string, .json-integer, .json-number, .json-boolean, .json-null, .json-object, .json-array {
+    -fx-font-family: "Consolas", "Menlo", monospace;
+}
+
+/* The methods and the statuses */
+
+.method, .status {
+    -fx-padding: 3px 8px;
+    -fx-background-radius: 4px;
+    -fx-font-weight: bold;
+    -fx-text-fill: white;
+    -fx-background-color: -color-neutral-emphasis;
+}
+
+.method-small {
+    -fx-font-size: 0.75em;
+    -fx-padding: 2px 0;
+    -fx-pref-width: 46px;
+    -fx-alignment: center;
+}
+
+.method-get {
+    -fx-background-color: #0969da;
+}
+
+.method-post, .status-2 {
+    -fx-background-color: #1a7f37;
+}
+
+.method-put, .status-3 {
+    -fx-background-color: #9a6700;
+}
+
+.method-patch {
+    -fx-background-color: #8250df;
+}
+
+.method-delete, .status-5, .status-error {
+    -fx-background-color: #cf222e;
+}
+
+.status-4 {
+    -fx-background-color: #bc4c00;
+}
+
+/* The values of an answer */
+
+/* At the top, because a row grows when a model is open in one of its cells */
+.response .table-cell {
+    -fx-alignment: top-left;
+    -fx-padding: 5px 8px;
+}
+
+.tree-table-cell {
+    -fx-alignment: center-left;
+}
+
+.name-cell, .inner-name {
+    -fx-font-weight: bold;
+    -fx-text-fill: -color-fg-muted;
+}
+
+.json-integer, .json-number {
+    -fx-text-fill: -color-accent-fg;
+}
+
+.json-boolean {
+    -fx-text-fill: -color-success-fg;
+}
+
+.json-null, .json-object, .json-array {
+    -fx-text-fill: -color-fg-muted;
+}
+
+.match {
+    -fx-background-color: -color-warning-muted;
+}
+
+.match-inside {
+    -fx-background-color: -color-warning-subtle;
+    -fx-border-color: transparent transparent -color-warning-emphasis transparent;
+    -fx-border-width: 0 0 2px 0;
+}
+
+.inner-model {
+    -fx-spacing: 4px;
+}
+
+.inner-toggle, .inner-open {
+    -fx-cursor: hand;
+    -fx-text-fill: -color-accent-fg;
+}
+
+.inner-open {
+    -fx-font-size: 1.3em;
+    -fx-padding: -4px 0 -4px 0;
+}
+
+.inner-toggle:hover, .inner-open:hover {
+    -fx-underline: true;
+}
+
+.inner-grid {
+    -fx-border-color: -color-border-default;
+    -fx-border-width: 1px 0 0 1px;
+}
+
+.inner-cell {
+    -fx-padding: 4px 8px;
+    -fx-border-color: -color-border-default;
+    -fx-border-width: 0 1px 1px 0;
+}
+
+.inner-name {
+    -fx-background-color: -color-bg-subtle;
+}
+
+.inner-name.match {
+    -fx-background-color: -color-warning-muted;
+}
+
+/* The differences between two answers */
+
+.diff-changed {
+    -fx-background-color: -color-border-muted, -color-warning-subtle;
+}
+
+.diff-first {
+    -fx-background-color: -color-border-muted, -color-danger-subtle;
+}
+
+.diff-second {
+    -fx-background-color: -color-border-muted, -color-success-subtle;
+}
+
+.diff-changed, .diff-first, .diff-second {
+    -fx-background-insets: 0, 0 0 1px 0;
+}
+
+/* The parts of an answer around its table */
+
+.outline {
+    -fx-background-color: -color-bg-subtle;
+    -fx-border-width: 0;
+}
+
+.outline .tree-cell {
+    -fx-background-color: transparent;
+    -fx-padding: 4px 6px;
+}
+
+.outline .tree-cell:filled:selected {
+    -fx-background-color: -color-accent-subtle;
+    -fx-font-weight: bold;
+}
+
+.details-title {
+    -fx-padding: 4px 10px;
+    -fx-background-color: -color-bg-subtle;
+}
+
+/* The options which are on stay quieter than the button which sends */
+.trail .toggle-button:selected, .toolbar .toggle-button:selected {
+    -fx-background-color: -color-accent-muted, -color-accent-subtle;
+    -fx-text-fill: -color-accent-fg;
+}
+
+/* A big answer as text */
+
+.text-lines .list-cell {
+    -fx-padding: 0 12px;
+    -fx-background-color: transparent;
+    -fx-border-width: 0;
+}
+
+.text-lines .list-cell:filled:selected {
+    -fx-background-color: -color-accent-subtle;
+}
+
+.text-lines .match {
+    -fx-background-color: -color-warning-subtle;
+}
+
+/* The settings */
+
+.section-title {
+    -fx-font-weight: bold;
+    -fx-font-size: 1.1em;
+}

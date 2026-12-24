@@ -1,11 +1,12 @@
 package org.apiexplorer.http;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
+import java.io.FileNotFoundException;
 import java.net.URLConnection;
 import java.net.URLEncoder;
+import java.net.http.HttpRequest.BodyPublisher;
+import java.net.http.HttpRequest.BodyPublishers;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -23,26 +24,29 @@ final class FormEncoder {
             .collect(Collectors.joining("&"));
     }
 
-    static byte[] encodeMultipart(List<RequestBody.Field> fields, String boundary) throws IOException {
-        final var out = new ByteArrayOutputStream();
+    /**
+     * The files are read only while they are sent, because they may be larger than the memory.
+     */
+    static BodyPublisher encodeMultipart(List<RequestBody.Field> fields, String boundary) throws FileNotFoundException {
+        final var parts = new ArrayList<BodyPublisher>();
+        final var text = new StringBuilder();
         for (final var field : fields) {
-            write(out, "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + quote(field.name()) + "\"");
+            text.append("--").append(boundary).append("\r\nContent-Disposition: form-data; name=\"").append(quote(field.name())).append('"');
             if (field.file() == null) {
-                write(out, (field.type().isEmpty() ? "" : "\r\nContent-Type: " + field.type()) + "\r\n\r\n" + field.text());
+                text.append(field.type().isEmpty() ? "" : "\r\nContent-Type: " + field.type()).append("\r\n\r\n").append(field.text());
             } else {
                 final var name = field.file().getFileName().toString();
                 final var type = URLConnection.guessContentTypeFromName(name);
-                write(out, "; filename=\"" + quote(name) + "\"\r\nContent-Type: " + (type == null ? "application/octet-stream" : type) + "\r\n\r\n");
-                Files.copy(field.file(), out);
+                text.append("; filename=\"").append(quote(name)).append("\"\r\nContent-Type: ").append(type == null ? "application/octet-stream" : type)
+                    .append("\r\n\r\n");
+                parts.add(BodyPublishers.ofString(text.toString()));
+                parts.add(BodyPublishers.ofFile(field.file()));
+                text.setLength(0);
             }
-            write(out, "\r\n");
+            text.append("\r\n");
         }
-        write(out, "--" + boundary + "--\r\n");
-        return out.toByteArray();
-    }
-
-    private static void write(ByteArrayOutputStream out, String text) {
-        out.writeBytes(text.getBytes(StandardCharsets.UTF_8));
+        parts.add(BodyPublishers.ofString(text + "--" + boundary + "--\r\n"));
+        return BodyPublishers.concat(parts.toArray(BodyPublisher[]::new));
     }
 
     /**

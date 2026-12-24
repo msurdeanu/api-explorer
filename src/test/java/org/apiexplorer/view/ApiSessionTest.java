@@ -3,6 +3,7 @@ package org.apiexplorer.view;
 import org.apiexplorer.domain.Environment;
 import org.apiexplorer.domain.EnvironmentList;
 import org.apiexplorer.domain.EnvironmentSecrets;
+import org.apiexplorer.domain.HandyEndpoints;
 import org.apiexplorer.domain.OAuthLogin;
 import org.apiexplorer.service.SecretService;
 import org.apiexplorer.storage.DataDirectory;
@@ -30,7 +31,7 @@ class ApiSessionTest {
     @BeforeEach
     void enterTheSecrets() {
         final var secretService = new SecretService(new SecretsFile(new DataDirectory(directory), new SecretCipher()));
-        session = new ApiSession(directory, "shop", null, list("https://test.x/api"), secretService, new KeptResponses());
+        session = new ApiSession(directory, "shop", null, list("https://test.x/api"), HandyEndpoints.NONE, secretService, new KeptResponses());
         session.saveSecrets(list("https://test.x/api"), Map.of("test", Map.of("token", "abc")));
         session.saveCredentials(session.environment(), Map.of("bearer", "{{token}}"), Map.of("sso", LOGIN));
     }
@@ -78,6 +79,28 @@ class ApiSessionTest {
         final var corrected = list("https://new.x");
         session.saveSecrets(corrected, Map.of("test", Map.of("token", "abc")));
         session.environments().set(corrected);
+        assertThat(session.isServerChanged(session.environment())).isFalse();
+    }
+
+    @Test
+    void doesNotAcceptANewServerTogetherWithNewCredentials() {
+        session.environments().set(list("https://evil.com"));
+
+        session.saveCredentials(session.environment(), Map.of("bearer", "new"), Map.of());
+
+        assertThat(session.isServerChanged(session.environment())).isTrue();
+        assertThat(session.secretsOf(session.environment())).returns("https://test.x", EnvironmentSecrets::origin)
+            .returns(Map.of("bearer", "new"), EnvironmentSecrets::credentials);
+    }
+
+    @Test
+    void acceptsTheServerWhichTheFirstCredentialsAreEnteredFor() {
+        session.saveSecrets(session.environments().get(), Map.of());
+        session.saveCredentials(session.environment(), Map.of(), Map.of());
+        session.environments().set(list("https://other.x"));
+
+        session.saveCredentials(session.environment(), Map.of("bearer", "new"), Map.of());
+
         assertThat(session.isServerChanged(session.environment())).isFalse();
     }
 

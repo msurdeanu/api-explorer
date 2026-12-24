@@ -28,6 +28,27 @@ class VariablesTest {
     }
 
     @Test
+    void keepsTheBodyValidJson() {
+        final var values = new Environment("1", "TEST", "", Map.of("password", "pa\"ss\\1\n", "ids", "[1, \"a\"]"), List.of(), false);
+        final var text = "{\"a \\\"{{password}}\": \"x {{password}}\", \"ids\": {{ids}}, \"b\": \"{{ids}}\"}";
+
+        assertThat(fillBody("application/json; charset=utf-8", text, values))
+            .isEqualTo("{\"a \\\"pa\\\"ss\\\\1\\n\": \"x pa\\\"ss\\\\1\\n\", \"ids\": [1, \"a\"], \"b\": \"[1, \\\"a\\\"]\"}");
+        // Another kind of text has no such rules
+        assertThat(fillBody("text/plain", "\"{{password}}\"", values)).isEqualTo("\"pa\"ss\\1\n\"");
+        assertThatThrownBy(() -> fillBody("application/json", "{\"a\": \"{{x}}\", \"b\": {{y}}}", values)).hasMessageEndingWith(": x, y");
+
+        final var form = new RequestBody.Form("multipart/form-data", List.of(new RequestBody.Field("data", "[\"{{password}}\"]", null, "application/json")));
+        assertThat(Variables.fill(new RequestInput("", Map.of(), form, List.of(), Map.of()), values).body())
+            .isEqualTo(new RequestBody.Form("multipart/form-data", List.of(new RequestBody.Field("data", "[\"pa\\\"ss\\\\1\\n\"]", null, "application/json"))));
+    }
+
+    private static String fillBody(String type, String text, Environment environment) {
+        final var input = new RequestInput("", Map.of(), new RequestBody.Text(type, text), List.of(), Map.of());
+        return ((RequestBody.Text) Variables.fill(input, environment).body()).text();
+    }
+
+    @Test
     void fillsForms() {
         final var form = new RequestBody.Form("multipart/form-data", List.of(new RequestBody.Field("title", "{{id}}", null, "")));
 

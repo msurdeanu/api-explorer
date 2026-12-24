@@ -11,6 +11,7 @@ import org.apiexplorer.json.JsonSearch;
 
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -37,20 +38,33 @@ final class JsonCells {
         }
         final var node = location.getNode();
         final var text = Json.preview(node);
-        final var shown = text.length() > MAX_CELL_TEXT ? text.substring(0, MAX_CELL_TEXT) + "…" : text;
-        // The cell has a single line
-        cell.setText(shown.replace("\r", "").replace("\n", " ⏎ "));
+        cell.setText(oneLine(text));
         cell.getStyleClass().add("json-" + Json.typeName(node));
         // What only contains a match is marked by the inner model, so that the match itself stands out
         if (!node.isContainer() && search.matchesIn(location)) {
             cell.getStyleClass().add("match");
         }
         if (text.length() > LONG_TEXT && !node.isContainer()) {
-            final var tooltip = new Tooltip(text.length() > MAX_TOOLTIP ? text.substring(0, MAX_TOOLTIP) + "…" : text);
-            tooltip.setWrapText(true);
-            tooltip.setMaxWidth(600);
-            cell.setTooltip(tooltip);
+            cell.setTooltip(createTooltip(text));
         }
+    }
+
+    /**
+     * The beginning of a text, for a place with a single line.
+     */
+    static String oneLine(String text) {
+        return cut(text, MAX_CELL_TEXT).replace("\r", "").replace("\n", " ⏎ ");
+    }
+
+    static Tooltip createTooltip(String text) {
+        final var tooltip = new Tooltip(cut(text, MAX_TOOLTIP));
+        tooltip.setWrapText(true);
+        tooltip.setMaxWidth(600);
+        return tooltip;
+    }
+
+    private static String cut(String text, int length) {
+        return text.length() > length ? text.substring(0, length) + "…" : text;
     }
 
     static void showName(Labeled cell, String name, JsonSearch search) {
@@ -73,10 +87,19 @@ final class JsonCells {
      * while the user scrolls.
      */
     static void addMenu(Control cell, Supplier<JsonLocation> value, Consumer<JsonLocation> onOpen) {
+        addMenu(cell, value, onOpen, _ -> List.of());
+    }
+
+    /**
+     * @param more what else the menu has for a value
+     */
+    static void addMenu(Control cell, Supplier<JsonLocation> value, Consumer<JsonLocation> onOpen, Function<JsonLocation, List<MenuItem>> more) {
         cell.setOnContextMenuRequested(event -> {
             final var location = value.get();
             if (location != null) {
-                createMenu(location, onOpen).show(cell, event.getScreenX(), event.getScreenY());
+                final var menu = createMenu(location, onOpen);
+                menu.getItems().addAll(more.apply(location));
+                menu.show(cell, event.getScreenX(), event.getScreenY());
                 event.consume();
             }
         });

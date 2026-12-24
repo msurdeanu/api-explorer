@@ -3,6 +3,8 @@ package org.apiexplorer.storage;
 import org.apiexplorer.domain.Api;
 import org.apiexplorer.domain.ApiException;
 import org.apiexplorer.domain.Environment;
+import org.apiexplorer.domain.RequestValues;
+import org.apiexplorer.domain.SavedValues;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -31,7 +33,8 @@ class WorkspaceArchiveTest {
     void bringsAWorkspaceToSomebodyElse() throws IOException {
         final var source = directory.resolve("source");
         final var api = new Api("orders", "Orders", "openapi.json", "",
-            List.of(new Environment("test", "TEST", "https://x", Map.of("id", "7"), List.of("token"), false)));
+            List.of(new Environment("test", "TEST", "https://x", Map.of("id", "7"), List.of("token"), false)))
+            .withValues(List.of(new SavedValues("client", "Client", "GET /orders", new RequestValues(Map.of("query", Map.of("id", "7")), "", null))));
         files.create(source, "Team");
         files.writeDocument(source, "orders", "openapi.json", "{\"a\": \"ș\"}");
         files.write(source, null, api);
@@ -50,14 +53,15 @@ class WorkspaceArchiveTest {
     @Test
     void takesOutOnlyWhatBelongsToAWorkspace() throws IOException {
         final var zip = zip("team/workspace.yaml", "team/apis/orders/api.yaml", "team/apis/../../../evil.yaml", "team/../evil.yaml", "team/apis/orders/run.bat",
-            "team/apis/orders/environments/../../../../evil.yaml", "team/.git/config.yaml", "/evil.yaml", "team/apis/orders/environments/test.yaml");
+            "team/apis/orders/environments/../../../../evil.yaml", "team/.git/config.yaml", "/evil.yaml", "team/apis/orders/environments/test.yaml",
+            "team/apis/orders/values/client.yaml", "team/apis/orders/others/client.yaml");
 
         archive.extract(zip, directory.resolve("a/b/target"));
 
         try (var found = Files.walk(directory)) {
             assertThat(found.filter(Files::isRegularFile).map(file -> directory.relativize(file).toString().replace('\\', '/')))
                 .containsExactlyInAnyOrder("test.zip", "a/b/target/workspace.yaml", "a/b/target/apis/orders/api.yaml",
-                    "a/b/target/apis/orders/environments/test.yaml");
+                    "a/b/target/apis/orders/environments/test.yaml", "a/b/target/apis/orders/values/client.yaml");
         }
     }
 

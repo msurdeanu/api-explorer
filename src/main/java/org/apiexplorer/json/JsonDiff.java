@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -55,6 +56,7 @@ public final class JsonDiff {
     }
 
     private Difference compareValues(String name, JsonNode first, JsonNode second) {
+        checkInterrupt();
         if (first == null || second == null) {
             return createSingle(name, first, second);
         }
@@ -197,6 +199,7 @@ public final class JsonDiff {
     private static int[][] findCommonLengths(int[] first, int[] second) {
         final var lengths = new int[first.length + 1][second.length + 1];
         for (int i = first.length - 1; i >= 0; i--) {
+            checkInterrupt();
             for (int j = second.length - 1; j >= 0; j--) {
                 lengths[i][j] = first[i] == second[j] ? lengths[i + 1][j + 1] + 1 : Math.max(lengths[i + 1][j], lengths[i][j + 1]);
             }
@@ -204,10 +207,20 @@ public final class JsonDiff {
         return lengths;
     }
 
+    /**
+     * Stops a comparison which nobody waits for, because the user has changed what is compared.
+     */
+    private static void checkInterrupt() {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new CancellationException();
+        }
+    }
+
     private static JsonNode strip(JsonNode node, Set<String> names) {
         if (names.isEmpty() || !node.isContainer()) {
             return node;
         }
+        checkInterrupt();
         if (node.isArray()) {
             final var array = JsonNodeFactory.instance.arrayNode();
             node.values().forEach(value -> array.add(strip(value, names)));

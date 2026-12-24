@@ -46,6 +46,40 @@ class SecretsFileTest {
 
     @Test
     @EnabledOnOs(OS.WINDOWS)
+    void doesNotLoseWhatItCannotRead() throws IOException {
+        create().write(Map.of("a", "1"));
+        final var file = directory.resolve("secrets.yaml");
+        final var written = Files.readString(file);
+        Files.writeString(file, written + "b: AAAA\n");
+
+        // Encrypted by another user, who may use the same file
+        create().write(Map.of("c", "3"));
+        assertThat(file).content().startsWith(written + "b: AAAA\nc: ");
+
+        Files.writeString(file, written + "broken: [");
+        create().write(Map.of("d", "4"));
+        assertThat(create().readAll()).isEqualTo(Map.of("d", "4"));
+        assertThat(directory.resolve("secrets.yaml.broken")).hasContent(written + "broken: [");
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void keepsTheChangesOfAnotherWindow() {
+        create().write(Map.of("a", "1", "b", "2"));
+        final var first = create();
+        final var second = create();
+        assertThat(first.readAll()).isEqualTo(second.readAll());
+
+        first.write(Map.of("a", "new", "c", "3"));
+        assertThat(second.read("a")).isEqualTo("new");
+        second.write(Map.of("b", "changed"));
+
+        assertThat(first.readAll()).isEqualTo(Map.of("a", "new", "b", "changed", "c", "3"));
+        assertThat(create().readAll()).isEqualTo(first.readAll());
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
     void takesOverTheOldFile() throws IOException {
         final var key = "C:\\" + "a long folder\\".repeat(18) + "ș: #1|orders|test";
         create().write(Map.of(key, "1"));

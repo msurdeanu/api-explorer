@@ -4,9 +4,12 @@ import org.apiexplorer.json.Difference.Kind;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
 class JsonDiffTest {
@@ -61,6 +64,20 @@ class JsonDiffTest {
         final var difference = compare("{'at': 1, 'in': [{'AT': 2, 'v': 1}]}", "{'at': 5, 'in': [{'AT': 6, 'v': 1}]}", Set.of("at"), ListMatching.AUTOMATIC);
 
         assertThat(difference.kind()).isEqualTo(Kind.SAME);
+    }
+
+    @Test
+    void stopsWhenItIsCancelled() {
+        final var list = Json.parse("[" + "{\"a\": [1, 2]}, ".repeat(100) + "3]").orElseThrow();
+        for (final var ignored : List.of(Set.<String>of(), Set.of("b"))) {
+            Thread.currentThread().interrupt();
+            try {
+                assertThatThrownBy(() -> JsonDiff.compare(list, Json.parse("[4]").orElseThrow(), ignored, ListMatching.AUTOMATIC))
+                    .isInstanceOf(CancellationException.class);
+            } finally {
+                Thread.interrupted();
+            }
+        }
     }
 
     @Test

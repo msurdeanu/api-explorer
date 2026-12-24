@@ -3,6 +3,7 @@ package org.apiexplorer.storage;
 import org.apiexplorer.domain.ApiException;
 
 import java.io.IOException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -24,6 +25,8 @@ final class TextFiles {
         }
         try {
             return Files.readString(file);
+        } catch (CharacterCodingException exception) {
+            throw new ApiException("The file must be saved as UTF-8: " + file, exception);
         } catch (IOException exception) {
             throw new ApiException("The file could not be read: " + file, exception);
         }
@@ -40,6 +43,20 @@ final class TextFiles {
             Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException exception) {
             throw new ApiException("The file could not be saved: " + file, exception);
+        }
+    }
+
+    /**
+     * Keeps a file which cannot be used, before another one takes its place.
+     */
+    static void keepBroken(Path file) {
+        if (!Files.exists(file)) {
+            return;
+        }
+        try {
+            Files.copy(file, file.resolveSibling(file.getFileName() + ".broken"), StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException exception) {
+            throw new ApiException("The file could not be copied: " + file, exception);
         }
     }
 

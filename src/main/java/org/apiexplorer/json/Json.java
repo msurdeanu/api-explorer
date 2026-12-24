@@ -88,6 +88,21 @@ public final class Json {
         return MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(node);
     }
 
+    /**
+     * The whole value on a single line.
+     */
+    public static String compact(JsonNode node) {
+        return MAPPER.writeValueAsString(node);
+    }
+
+    /**
+     * A text as it is written between the quotes of a JSON text.
+     */
+    public static String escape(String text) {
+        final var quoted = MAPPER.writeValueAsString(text);
+        return quoted.substring(1, quoted.length() - 1);
+    }
+
     static void writePretty(JsonNode node, OutputStream out) {
         MAPPER.writerWithDefaultPrettyPrinter().writeValue(out, node);
     }
@@ -104,6 +119,13 @@ public final class Json {
         }
         final var text = node.isArray() ? previewList(node) : node.properties().stream().limit(PREVIEW_FIELDS)
             .map(property -> property.getKey() + ": " + shortPreview(property.getValue())).collect(Collectors.joining(", "));
+        return cut(text);
+    }
+
+    /**
+     * Also cuts each part of a preview, because a property may have a whole file in it.
+     */
+    private static String cut(String text) {
         return text.length() > PREVIEW_LENGTH ? text.substring(0, PREVIEW_LENGTH) + "…" : text;
     }
 
@@ -121,11 +143,11 @@ public final class Json {
     private static String previewList(JsonNode node) {
         final var count = node.size() + (node.size() == 1 ? " item" : " items");
         final var simple = node.values().stream().limit(PREVIEW_FIELDS).noneMatch(JsonNode::isContainer);
-        return simple ? count + ": " + node.values().stream().limit(PREVIEW_FIELDS).map(Json::preview).collect(Collectors.joining(", ")) : count;
+        return simple ? count + ": " + node.values().stream().limit(PREVIEW_FIELDS).map(item -> cut(preview(item))).collect(Collectors.joining(", ")) : count;
     }
 
     private static String shortPreview(JsonNode node) {
-        return node.isObject() ? "{…}" : node.isArray() ? "[" + node.size() + "]" : preview(node);
+        return node.isObject() ? "{…}" : node.isArray() ? "[" + node.size() + "]" : cut(preview(node));
     }
 
 }

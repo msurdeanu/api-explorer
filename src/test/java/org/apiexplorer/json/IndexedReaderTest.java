@@ -52,6 +52,21 @@ class IndexedReaderTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {",", " ,", ",\n  ", " , "})
+    void readsSimpleValuesNextToEachOther(String separator) {
+        final var values = List.of("7", "-1.50", "true", "null", "\",]\"", "[1,[2]]", "{\"a\":[3]}");
+        for (final var last : values) {
+            final var items = IntStream.range(0, 1000).mapToObj(i -> values.get(i % values.size())).collect(Collectors.joining(separator, "[", separator + last + "]"));
+            final var text = bytes(items);
+
+            final var json = Json.parseIndexed(text).orElseThrow();
+
+            assertThat(json).isInstanceOf(IndexedArray.class);
+            assertThat(IntStream.range(0, json.size()).mapToObj(json::get).toList()).isEqualTo(List.copyOf(Json.parse(text).orElseThrow().values()));
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"", " ", "<html>", "[1, 2", "[1] x", "{\"a\": }"})
     void refusesWhatIsNotJson(String text) {
         assertThat(Json.parseIndexed(bytes(text))).isEmpty();

@@ -4,6 +4,7 @@ import org.apiexplorer.domain.Api;
 import org.apiexplorer.domain.ApiException;
 import org.apiexplorer.domain.Environment;
 import org.apiexplorer.domain.EnvironmentSecrets;
+import org.apiexplorer.domain.HandyEndpoints;
 import org.apiexplorer.domain.Workspace;
 import org.apiexplorer.http.HttpClients;
 import org.apiexplorer.openapi.ApiDocument;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -108,6 +110,20 @@ class WorkspaceServiceTest {
     }
 
     @Test
+    void startsAgainWhenTheListCannotBeRead() throws IOException {
+        final var list = directory.resolve("data/workspaces.yaml");
+        for (final var wrong : List.of("current: [", "current: Bra\u00BAov")) {
+            Files.write(list, wrong.getBytes(StandardCharsets.ISO_8859_1));
+
+            assertThat(service.findAll()).isEmpty();
+            assertThat(service.openLast().name()).isEqualTo("Personal");
+
+            assertThat(service.findAll()).extracting(WorkspaceService.Known::name).containsExactly("Personal");
+            assertThat(directory.resolve("data/workspaces.yaml.broken")).hasBinaryContent(wrong.getBytes(StandardCharsets.ISO_8859_1));
+        }
+    }
+
+    @Test
     void startsWithoutAnythingToBring() {
         assertThat(service.openLast().apis()).isEmpty();
     }
@@ -168,6 +184,40 @@ class WorkspaceServiceTest {
         assertThat(secretService.find(other, "shop", "test")).isEqualTo(secrets);
         assertThat(service.findAll()).extracting(WorkspaceService.Known::name).containsExactly("Other");
         assertThat(team).isNotEmptyDirectory();
+    }
+
+    @Test
+    void keepsTheFavoriteAndTheRecentEndpoints() {
+        final var team = service.create(directory.resolve("team"), "Team").directory();
+        final var other = service.create(directory.resolve("team2"), "Other").directory();
+        final var endpoints = new HandyEndpoints(List.of("GET /orders/{id}", "POST /orders"), List.of("GET /orders"));
+        service.saveEndpoints(team, "shop", endpoints);
+        service.saveEndpoints(team, "crm", new HandyEndpoints(List.of(), List.of("GET /customers")));
+
+        // What else is in use does not lose them
+        service.selectApi(team, "shop");
+        service.selectEnvironment(team, "shop", "test");
+        service.open(team);
+
+        assertThat(service.findEndpoints(team, "shop")).isEqualTo(endpoints);
+        assertThat(service.findEndpoints(team, "crm").recent()).containsExactly("GET /customers");
+        assertThat(service.findEnvironment(team, "shop")).isEqualTo("test");
+        assertThat(service.findEndpoints(other, "shop")).isEqualTo(HandyEndpoints.NONE);
+        assertThat(directory.resolve("data/workspaces.yaml")).content().contains("""
+                favorites:
+                  shop:
+                    - GET /orders/{id}
+                    - POST /orders
+                recent:
+                  shop:
+                    - GET /orders
+                  crm:
+                    - GET /customers
+            """);
+
+        service.saveEndpoints(team, "crm", HandyEndpoints.NONE);
+        service.saveEndpoints(team, "shop", HandyEndpoints.NONE);
+        assertThat(directory.resolve("data/workspaces.yaml")).content().doesNotContain("favorites", "recent");
     }
 
     @Test

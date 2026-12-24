@@ -28,6 +28,8 @@ import org.apiexplorer.domain.Api;
 import org.apiexplorer.domain.ApiException;
 import org.apiexplorer.domain.Environment;
 import org.apiexplorer.domain.EnvironmentList;
+import org.apiexplorer.domain.HandyEndpoints;
+import org.apiexplorer.domain.SavedValues;
 import org.apiexplorer.domain.Workspace;
 import org.apiexplorer.openapi.ApiDocument;
 import org.apiexplorer.openapi.LoadedDocument;
@@ -44,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -52,6 +55,8 @@ import java.util.function.Supplier;
  */
 @Slf4j
 public class WorkspaceBar extends VBox {
+
+    private static final String NO_LONGER_THERE = "The API is no longer in the workspace.";
 
     private final WorkspaceService workspaceService;
     private final ApiService apiService;
@@ -154,19 +159,20 @@ public class WorkspaceBar extends VBox {
         if (workspace == null || address.isEmpty() || openSource(address)) {
             return;
         }
-        final var target = workspace;
         run("Reading the document…", () -> apiService.load(address), loaded -> {
             failedAddress = "";
             // The address of a Swagger UI page became the one of its document
             if (openSource(loaded.document().source())) {
                 return;
             }
-            change(() -> {
-                final var added = apiService.add(target, name, loaded);
+            final var saved = change(() -> {
+                final var added = apiService.add(workspace, name, loaded);
                 currentId = added.api().id();
                 return added.workspace();
             });
-            workspace.find(currentId).filter(_ -> workspace != target).ifPresent(api -> show(api, loaded.document(), ""));
+            if (saved) {
+                workspace.find(currentId).ifPresent(api -> show(api, loaded.document(), ""));
+            }
         }, () -> failedAddress = address);
     }
 
@@ -176,13 +182,64 @@ public class WorkspaceBar extends VBox {
     void save(ApiSession session, EnvironmentsDialog.Changed changed) {
         final var environments = changed.environments();
         change(() -> {
-            final var api = workspace.find(session.apiId()).orElseThrow(() -> new ApiException("The API is no longer in the workspace."));
-            final var saved = apiService.save(workspace, api.withEnvironments(environments.environments()));
-            session.saveSecrets(environments, changed.secrets());
-            session.environments().set(environments);
-            select(session, environments.selected());
-            return saved;
+            final var api = apiOf(session);
+            final var current = currentOf(session);
+            workspace = apiService.save(workspace, api.withEnvironments(environments.environments()));
+            try {
+                current.saveSecrets(environments, changed.secrets());
+            } finally {
+                // The files already have them
+                current.environments().set(environments);
+            }
+            select(current, environments.selected());
+            return workspace;
         });
+    }
+
+    /**
+     * Saves values for an endpoint, in place of the previous ones with the same id.
+     *
+     * @return whether it could be done
+     */
+    boolean saveValues(ApiSession session, SavedValues values) {
+        return changeValues(session, api -> apiService.saveValues(workspace, api, values));
+    }
+
+    boolean deleteValues(ApiSession session, SavedValues values) {
+        return changeValues(session, api -> apiService.deleteValues(workspace, api, values.id()));
+    }
+
+    private boolean changeValues(ApiSession session, Function<Api, Workspace> action) {
+        return change(() -> {
+            final var changed = action.apply(apiOf(session));
+            changed.find(session.apiId()).ifPresent(api -> currentOf(session).values().set(api.values()));
+            return changed;
+        });
+    }
+
+    /**
+     * The API of a session as it is now, if its workspace is still the one in use.
+     */
+    private Api apiOf(ApiSession session) {
+        if (!session.directory().equals(workspace.directory())) {
+            throw new ApiException("Another workspace was opened, so nothing was saved.");
+        }
+        return workspace.find(session.apiId()).orElseThrow(() -> new ApiException(NO_LONGER_THERE));
+    }
+
+    /**
+     * The session in use for the same API, because its document may have been read again while the user was editing.
+     */
+    private ApiSession currentOf(ApiSession session) {
+        final var open = sessions.get(new Key(session.directory(), session.apiId()));
+        return open == null ? session : open.session();
+    }
+
+    /**
+     * An API as it is now, because it may have been changed while its document was read.
+     */
+    private Api findAgain(Api api) {
+        return workspace.find(api.id()).filter(found -> found.source().equals(api.source())).orElseThrow(() -> new ApiException(NO_LONGER_THERE));
     }
 
     void select(ApiSession session, Environment environment) {
@@ -192,6 +249,28 @@ public class WorkspaceBar extends VBox {
 
     List<String> takenEnvironmentIds(ApiSession session) {
         return workspace.find(session.apiId()).map(api -> apiService.findEnvironmentIds(workspace, api)).orElse(List.of());
+    }
+
+    /**
+     * What can be done with the APIs and with the workspaces, the same as in the two menus.
+     */
+    List<Command> commands() {
+        final var found = new ArrayList<Command>();
+        if (workspace != null) {
+            workspace.apis().stream().filter(api -> !api.id().equals(currentId))
+                .forEach(api -> found.add(new Command(Command.API, "Open " + api.label(), () -> open(api, false))));
+            found.add(new Command(Command.API, "Add an API…", addButton::fire));
+        }
+        apiMenu.getItems().forEach(item -> addCommand(found, Command.API, item));
+        workspaceMenu.getItems().forEach(item -> addCommand(found, Command.WORKSPACE, item));
+        return found;
+    }
+
+    private static void addCommand(List<Command> commands, String category, MenuItem item) {
+        final var current = item instanceof RadioMenuItem choice && choice.isSelected();
+        if (item.getText() != null && !item.isDisable() && !current) {
+            commands.add(new Command(category, (item instanceof RadioMenuItem ? "Open " : "") + item.getText(), item::fire));
+        }
     }
 
     /**
@@ -218,6 +297,7 @@ public class WorkspaceBar extends VBox {
             }
             final var open = sessions.get(key);
             final var environments = open.session().environments();
+            workspace.find(key.apiId()).ifPresent(api -> open.session().values().set(api.values()));
             workspace.find(key.apiId()).filter(api -> api.source().equals(open.source()) && !api.environments().isEmpty()).ifPresentOrElse(
                 api -> environments.set(new EnvironmentList(environments.get().selectedId(), api.environments())), () -> close(key));
         }
@@ -277,7 +357,9 @@ public class WorkspaceBar extends VBox {
         final var session = open == null ? null : open.session();
         onOpened.accept(session);
         if (session == null || again) {
-            run("Reading the document…", () -> apiService.open(directory, api), opened -> show(api, opened.document(), opened.notice()), () -> { });
+            run("Reading the document…", () -> apiService.open(directory, api), opened ->
+                workspace.find(api.id()).filter(found -> found.source().equals(api.source()))
+                    .ifPresent(found -> show(found, opened.document(), opened.notice())), () -> { });
         } else {
             Background.cancel(loading);
             showEndpoints(session.document(), "");
@@ -298,7 +380,10 @@ public class WorkspaceBar extends VBox {
         final var environments = new EnvironmentList(workspaceService.findEnvironment(directory, api.id()), complete.environments());
         final var key = new Key(directory, api.id());
         close(key);
-        final var session = new ApiSession(directory, api.id(), document, environments, secretService, responses);
+        final var session = new ApiSession(directory, api.id(), document, environments, workspaceService.findEndpoints(directory, api.id()),
+            secretService, responses);
+        session.values().set(complete.values());
+        session.endpoints().addListener((_, _, changed) -> remember(() -> workspaceService.saveEndpoints(directory, api.id(), changed)));
         sessions.put(key, new OpenApi(api.source(), session));
         currentId = api.id();
         remember(() -> workspaceService.selectApi(directory, api.id()));
@@ -371,7 +456,7 @@ public class WorkspaceBar extends VBox {
         final var checked = workspace;
         if (checked != null) {
             Background.run(() -> workspaceService.isChanged(checked),
-                changed -> Nodes.show(changedNotice, changed && checked.directory().equals(workspace.directory())),
+                changed -> Nodes.show(changedNotice, changed && workspace != null && checked.directory().equals(workspace.directory())),
                 failure -> log.warn("The workspace could not be checked. {}", failure));
         }
     }
@@ -460,7 +545,7 @@ public class WorkspaceBar extends VBox {
 
     private void saveCopy(Api api) {
         runOnDocument(api.source(), loaded -> {
-            if (change(() -> apiService.saveCopy(workspace, api, loaded))) {
+            if (change(() -> apiService.saveCopy(workspace, findAgain(api), loaded))) {
                 showStatus("The copy is in the workspace. It is used when the server does not answer.", false);
             }
         });
@@ -468,7 +553,7 @@ public class WorkspaceBar extends VBox {
 
     void replaceDocument(Api api, String file) {
         runOnDocument(file, loaded -> {
-            if (change(() -> apiService.replaceDocument(workspace, api, loaded))) {
+            if (change(() -> apiService.replaceDocument(workspace, findAgain(api), loaded))) {
                 workspace.find(api.id()).ifPresent(changed -> open(changed, true));
             }
         });
@@ -528,13 +613,18 @@ public class WorkspaceBar extends VBox {
         final var directory = workspace.directory();
         if (confirm("Remove " + workspace.name() + " from the list?",
             "Its files stay in " + directory + ". The secrets you entered for it on this computer are lost.")) {
-            for (final var key : List.copyOf(sessions.keySet())) {
-                if (key.directory().equals(directory)) {
-                    close(key);
-                }
-            }
             try {
                 workspaceService.forget(directory);
+                List.copyOf(sessions.keySet()).stream().filter(key -> key.directory().equals(directory)).forEach(this::close);
+                // The other one may no longer be there, and then nothing is open
+                Background.cancel(loading);
+                workspace = null;
+                currentId = null;
+                Nodes.show(problems, false);
+                Nodes.show(changedNotice, false);
+                fillWorkspaceMenu();
+                showApis();
+                onOpened.accept(null);
                 workspaceService.findAll().stream().findFirst().ifPresent(other -> openFolder(other.directory()));
             } catch (ApiException exception) {
                 showStatus(exception.getMessage(), true);
@@ -548,7 +638,7 @@ public class WorkspaceBar extends VBox {
         dialog.setTitle("Rename");
         dialog.setHeaderText("The name of the API");
         dialog.showAndWait().map(String::strip).filter(name -> !name.isEmpty())
-            .ifPresent(name -> change(() -> apiService.save(workspace, api.withName(name))));
+            .ifPresent(name -> change(() -> apiService.save(workspace, findAgain(api).withName(name))));
     }
 
     private void askAndDelete(Api api) {
@@ -556,6 +646,8 @@ public class WorkspaceBar extends VBox {
             "Its files, with its environments, are deleted from " + workspace.directory() + ". So are your secrets for it.")
             && change(() -> apiService.delete(workspace, api))) {
             close(new Key(workspace.directory(), api.id()));
+            // Another API may get the same id
+            remember(() -> workspaceService.saveEndpoints(workspace.directory(), api.id(), HandyEndpoints.NONE));
             showStatus(api.label() + " was deleted.", false);
             openCurrent();
         }

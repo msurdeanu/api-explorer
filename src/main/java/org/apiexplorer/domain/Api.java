@@ -1,6 +1,8 @@
 package org.apiexplorer.domain;
 
 import java.net.URI;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -11,8 +13,16 @@ import java.util.List;
  * @param source       the address of the document, or the name of a file in the directory of the API
  * @param copy         the name of the file with a copy of the document, or an empty text
  * @param environments may be empty until the document is read, because it has the servers
+ * @param values       the saved values of its endpoints, in the order of their names
  */
-public record Api(String id, String name, String source, String copy, List<Environment> environments) {
+public record Api(String id, String name, String source, String copy, List<Environment> environments, List<SavedValues> values) {
+
+    /**
+     * A new API, for which no values are saved yet.
+     */
+    public Api(String id, String name, String source, String copy, List<Environment> environments) {
+        this(id, name, source, copy, environments, List.of());
+    }
 
     public boolean isRemote() {
         return isRemote(source);
@@ -30,11 +40,21 @@ public record Api(String id, String name, String source, String copy, List<Envir
     }
 
     public Api withName(String newName) {
-        return new Api(id, newName, source, copy, environments);
+        return new Api(id, newName, source, copy, environments, values);
     }
 
     public Api withEnvironments(List<Environment> newEnvironments) {
-        return new Api(id, name, source, copy, newEnvironments);
+        return new Api(id, name, source, copy, newEnvironments, values);
+    }
+
+    public Api withDocument(String newSource, String newCopy) {
+        return new Api(id, name, newSource, newCopy, environments, values);
+    }
+
+    public Api withValues(Collection<SavedValues> newValues) {
+        final var sorted = newValues.stream()
+            .sorted(Comparator.comparing(SavedValues::name, String.CASE_INSENSITIVE_ORDER).thenComparing(SavedValues::endpoint)).toList();
+        return new Api(id, name, source, copy, environments, sorted);
     }
 
     /**

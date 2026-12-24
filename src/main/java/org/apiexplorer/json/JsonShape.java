@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.SequencedCollection;
 import java.util.SequencedMap;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * A part of the model of an answer, no matter how many times it is in the data: the orders of all the customers are a
@@ -172,6 +173,14 @@ public final class JsonShape {
         }
         final var main = candidates.getFirst().findMain();
         return main.isList() ? main : this;
+    }
+
+    /**
+     * The JSONPath which finds the records of this part, such as {@code $.items[*].lines[*]}.
+     */
+    public String path() {
+        return trail().stream().map(shape -> (shape.parent == null ? "$" : INNER_LIST.equals(shape.name) ? "" : JsonLocation.step(shape.name))
+            + (shape.list ? "[*]" : "")).collect(Collectors.joining());
     }
 
     public List<JsonShape> trail() {

@@ -9,9 +9,12 @@ import javafx.concurrent.Task;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.ContextMenu;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
+import javafx.scene.control.MenuItem;
 import javafx.scene.control.ProgressIndicator;
+import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.control.SplitPane;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
@@ -25,21 +28,28 @@ import javafx.scene.input.MouseButton;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
+import org.apiexplorer.domain.ApiException;
+import org.apiexplorer.export.ExportTable;
 import org.apiexplorer.json.Json;
 import org.apiexplorer.json.JsonColumn;
+import org.apiexplorer.json.JsonFilter;
 import org.apiexplorer.json.JsonLocation;
 import org.apiexplorer.json.JsonOrder;
+import org.apiexplorer.json.JsonPath;
 import org.apiexplorer.json.JsonRecords;
 import org.apiexplorer.json.JsonSearch;
 import org.apiexplorer.json.JsonShape;
+import org.apiexplorer.json.JsonSummary;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.IntNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -53,7 +63,13 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
     private static final int WIDTH_SAMPLE = 60;
     private static final int MAX_FACTS = 8;
     private static final double MIN_DETAILS_WIDTH = 250;
+    /** In a narrower bar, the buttons have shorter names. */
+    private static final double MIN_BAR_WIDTH = 700;
+    /** When it is narrower, as with two endpoints side by side, the whole width is for the table. */
+    private static final double MIN_WIDTH_WITH_PARTS = 600;
     private static final double MAX_FITTED_WIDTH = 1600;
+    /** The window would freeze with thousands of them, for instance when the records have names of their own. */
+    private static final int MAX_COLUMNS = 200;
 
     private final ViewSettings settings;
     private final JsonShape model;
@@ -63,10 +79,15 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
     private final HBox trail = new HBox();
     private final Label facts = Nodes.label("", "hint", "small");
     private final Label rowCount = Nodes.label("", "hint", "small");
+    private final Label columnCount = Nodes.label("", "hint", "small");
     private final Hyperlink emptyColumns = new Hyperlink();
     private final Button backButton = new Button("←");
-    private final ToggleButton groupButton = new ToggleButton("Group columns");
+    private final ToggleButton findButton = new ToggleButton("JSONPath");
+    private final ToggleButton groupButton = new ToggleButton();
     private final ToggleButton detailsButton = new ToggleButton("Details");
+    private final FilterBar filterBar = new FilterBar(this::applyFilter);
+    private final PathBar pathBar;
+    private final ExportBar exportBar = new ExportBar(this::exportName, this::createExport);
     private final SplitPane split = new SplitPane();
     private final TableView<JsonLocation> table = new TableView<>();
     private final BorderPane middle = new BorderPane();
@@ -75,22 +96,32 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
     /** The paths of the models opened in their cells. */
     private final Set<String> open = new HashSet<>();
     private final Deque<Place> history = new ArrayDeque<>();
+    private final TableInput input;
 
     private Place shown;
-    /** All the rows of what is shown, before the search. */
+    /** All the rows of what is shown, before the search and the filter. */
     private JsonRecords records = JsonRecords.NONE;
     private Task<JsonRecords> loading;
     private Task<List<JsonLocation>> filling;
+    private Task<List<JsonLocation>> finding;
     private JsonTree recordTree;
     /** The row shown whole next to the table, or null. */
     private JsonLocation detailed;
     private JsonTree detailsTree;
     private JsonSearch search = JsonSearch.NONE;
+    private JsonFilter filter = JsonFilter.NONE;
+    private boolean narrow;
+    /** Whether the parts were placed while it was narrow. Then where they end says nothing about a usual width. */
+    private boolean arrangedNarrow;
+    /** Whether the details come back when there is room for them again. */
+    private boolean detailsWaiting;
     private double outlinePosition = 0.16;
     private double detailsPosition = 0.68;
 
-    JsonExplorer(ResponseContent content, ViewSettings settings) {
+    JsonExplorer(ResponseContent content, ViewSettings settings, TableInput input) {
         this.settings = settings;
+        this.input = input;
+        pathBar = new PathBar(input::setExpression, this::find);
         model = content.model();
         large = content.isLarge();
         outline = new JsonOutline(model, shape -> go(Place.of(shape)));
@@ -116,10 +147,18 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
                 event.consume();
             }
         });
+        middle.setTop(filterBar);
         details.setMinWidth(MIN_DETAILS_WIDTH);
-        setTop(createBar());
+        pathBar.show(input.getExpression());
+        Nodes.show(pathBar, input.isFinding());
+        setTop(new VBox(createBar(), pathBar));
         setCenter(split);
+        // Not while the window is being laid out, because the parts would keep the sizes they had before
+        widthProperty().addListener((_, _, _) -> Platform.runLater(() -> fit(getWidth())));
         display(Place.of(model.findMain()), settings.groupColumns() == content.grouped() ? content.records() : null);
+        if (input.isFinding() && input.isFound()) {
+            find(input.getExpression());
+        }
     }
 
     /**
@@ -147,7 +186,7 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
 
     @Override
     public void show(JsonLocation location) {
-        go(new Place(location, null));
+        go(Place.at(location));
     }
 
     @Override
@@ -165,6 +204,27 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
         if (recordTree != null) {
             recordTree.setSearch(search);
         }
+    }
+
+    /**
+     * What can be done with the table.
+     */
+    List<Command> commands() {
+        final var found = new ArrayList<Command>();
+        if (!shown.isRecord()) {
+            found.add(new Command(Command.RESPONSE, "Export the table…", exportBar::start).withHint("For Excel or as CSV"));
+            found.add(new Command(Command.RESPONSE, "Filter the table", filterBar::start).withHint("status = FAILED, total > 100"));
+            found.add(new Command(Command.RESPONSE, detailsButton.isSelected() ? "Hide the details" : "Show the details", detailsButton::fire)
+                .withHint("The whole chosen record"));
+            found.add(new Command(Command.RESPONSE, groupButton.isSelected() ? "Do not group the columns" : "Group the columns", groupButton::fire));
+        }
+        found.add(new Command(Command.RESPONSE, "Find with JSONPath", () -> {
+            if (!findButton.isSelected()) {
+                findButton.fire();
+            }
+            pathBar.start("");
+        }).withHint("$.items[?@.total > 100]"));
+        return found;
     }
 
     /**
@@ -193,6 +253,76 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
         }
     }
 
+    /**
+     * Opens or closes the field of the JSONPath. What it has found is left together with it.
+     */
+    private void toggleFinding() {
+        final var opened = findButton.isSelected();
+        input.setFound(false);
+        showPathBar(opened);
+        if (opened) {
+            pathBar.start(shown.location() == null || shown.location().getNode().isArray() ? shownPath() : shown.location().path());
+        } else {
+            leaveFound();
+        }
+    }
+
+    private void showPathBar(boolean visible) {
+        input.setFinding(visible);
+        findButton.setSelected(visible);
+        Nodes.show(pathBar, visible);
+    }
+
+    private String shownPath() {
+        return shown.found() == null ? shownShape().path() : shown.found().expression();
+    }
+
+    /**
+     * Shows what an expression finds in the whole answer.
+     */
+    private void find(String text) {
+        Background.cancel(finding);
+        if (text.isBlank()) {
+            input.setFound(false);
+            pathBar.showNotice("", false);
+            leaveFound();
+            return;
+        }
+        input.setFound(true);
+        final JsonPath expression;
+        try {
+            expression = JsonPath.parse(text);
+        } catch (ApiException exception) {
+            pathBar.showNotice(exception.getMessage(), true);
+            return;
+        }
+        pathBar.showNotice("Searching…", false);
+        // Even in a small answer, a regular expression may take long
+        finding = Background.run(() -> expression.find(model.single().orElseThrow()), places -> {
+            pathBar.showNotice("", false);
+            // An object or a list which is asked for by its path is opened, as with a click on it
+            final var opened = expression.isSingle() && places.size() == 1 && places.getFirst().getNode().isContainer();
+            go(opened ? Place.at(places.getFirst()) : new Place(null, null, new Found(text, places)));
+        }, failure -> pathBar.showNotice(failure, true));
+    }
+
+    /**
+     * Goes back to what was shown before the results of the expressions.
+     */
+    private void leaveFound() {
+        if (shown.found() == null) {
+            Background.cancel(finding);
+            pathBar.showNotice("", false);
+            return;
+        }
+        // The first place in the history is always a part of the answer
+        var place = history.pop();
+        while (place.found() != null) {
+            place = history.pop();
+        }
+        display(place);
+    }
+
     private void openRecord(JsonLocation row) {
         if (row.getNode().isContainer() && !row.getNode().isEmpty()) {
             show(row);
@@ -210,14 +340,26 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
      */
     private void display(Place place, JsonRecords read) {
         shown = place;
+        Background.cancel(finding);
+        pathBar.showNotice("", false);
         backButton.setDisable(history.isEmpty());
-        outline.select(place.shape() == null ? model.find(place.location()) : place.shape());
+        outline.select(place.found() == null ? shownShape() : null);
+        if (place.found() != null) {
+            // Also when it is opened again with the back button
+            pathBar.show(place.found().expression());
+            showPathBar(true);
+        }
+        filterBar.show(input.getFilters().getOrDefault(filterKey(), ""));
+        filterBar.showProblem("");
         createTrail();
         recordTree = place.isRecord() ? JsonTree.ofRecord(place.location(), true, this::show) : null;
         if (recordTree != null) {
             recordTree.setSearch(search);
         }
         middle.setCenter(recordTree == null ? table : recordTree);
+        Nodes.show(filterBar, recordTree == null);
+        Nodes.show(exportBar, recordTree == null);
+        exportBar.clear();
         Nodes.show(groupButton, recordTree == null);
         Nodes.show(detailsButton, recordTree == null);
         arrange();
@@ -238,21 +380,74 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
         final var place = shown;
         final var grouped = groupButton.isSelected();
         if (large) {
+            records = JsonRecords.NONE;
             table.getColumns().clear();
             rows.clear();
             table.setPlaceholder(new ProgressIndicator());
             rowCount.setText("Reading…");
         }
         loading = Background.compute(large, () -> place.isRecord() ? JsonRecords.NONE : JsonRecords.of(place.rows(), grouped),
-            this::showRecords, rowCount::setText);
+            this::showRecords, this::showFailure);
+    }
+
+    private void showFailure(String failure) {
+        rowCount.setText("");
+        table.setPlaceholder(Nodes.wrapped(failure, "failure"));
     }
 
     private void showRecords(JsonRecords read) {
         records = read;
         createColumns();
+        readFilter();
         fillRows(null);
         table.scrollTo(0);
         fitColumns();
+    }
+
+    private JsonShape shownShape() {
+        return shown.shape() == null ? model.find(shown.location()) : shown.shape();
+    }
+
+    private List<String> filterKey() {
+        return shown.found() != null ? List.of(shown.found().expression()) : shownShape().trail().stream().map(JsonShape::name).toList();
+    }
+
+    /**
+     * Uses what the user has written in the filter.
+     */
+    private void applyFilter() {
+        if (filterBar.text().isBlank()) {
+            input.getFilters().remove(filterKey());
+        } else {
+            input.getFilters().put(filterKey(), filterBar.text());
+        }
+        readFilter();
+        if (loading == null || loading.isDone()) {
+            fillRows(table.getSelectionModel().getSelectedItem());
+        }
+    }
+
+    private void readFilter() {
+        filter = JsonFilter.of(filterBar.text(), records);
+        filterBar.showProblem(filter.problem());
+    }
+
+    private String exportName() {
+        return shown.found() == null ? shownShape().name() : "jsonpath";
+    }
+
+    /**
+     * The table as it is shown: the visible columns, in their order, and the rows left by the search and the filter.
+     */
+    private ExportTable createExport() {
+        // The index in a single list says nothing outside of it
+        final var columns = table.getVisibleLeafColumns().stream().map(column -> column instanceof DataColumn data ? data : null)
+            .filter(Objects::nonNull).filter(column -> !column.path.isEmpty() || shown.location() == null).toList();
+        return new ExportTable(columns.stream().map(column -> column.path.isEmpty() ? column.getText() : column.path).toList(), List.copyOf(rows), row -> {
+            // A row of a big answer is read again each time, so it is read once for all its columns
+            final var read = JsonLocation.root(row.getNode());
+            return columns.stream().map(column -> column.path.isEmpty() ? StringNode.valueOf(PlaceCell.describe(row)) : column.value.apply(read)).toList();
+        });
     }
 
     private HBox createBar() {
@@ -261,10 +456,13 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
         groupButton.setTooltip(new Tooltip("Shows the objects inside the records as columns"));
         groupButton.setSelected(settings.groupColumns());
         groupButton.setOnAction(_ -> load());
+        findButton.setTooltip(new Tooltip("Finds values anywhere in the response, with an expression such as $.items[*].id"));
+        findButton.setSelected(input.isFinding());
+        findButton.setOnAction(_ -> toggleFinding());
         detailsButton.setTooltip(new Tooltip("Shows the whole chosen record next to the table"));
         detailsButton.setSelected(settings.details());
         detailsButton.setOnAction(_ -> arrange());
-        List.of(backButton, groupButton, detailsButton).forEach(button -> {
+        List.of(backButton, findButton, groupButton, detailsButton).forEach(button -> {
             button.getStyleClass().add(Styles.SMALL);
             button.setMinWidth(USE_PREF_SIZE);
         });
@@ -277,20 +475,28 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
         trail.setMinWidth(USE_PREF_SIZE);
         facts.setMinWidth(0);
         rowCount.setMinWidth(USE_PREF_SIZE);
-        final var bar = new HBox(10, backButton, trail, facts, Nodes.space(), rowCount, emptyColumns, groupButton, detailsButton);
+        columnCount.setMinWidth(USE_PREF_SIZE);
+        columnCount.setTooltip(new Tooltip("The table and its export have only these columns. The whole record is in Details,\n"
+            + "and the filter, the search and JSONPath also find what is in the others."));
+        final var bar = new HBox(10, backButton, trail, facts, Nodes.space(), rowCount, columnCount, emptyColumns, exportBar, findButton, groupButton,
+            detailsButton);
         bar.setAlignment(Pos.CENTER_LEFT);
         bar.getStyleClass().add("trail");
+        groupButton.textProperty().bind(bar.widthProperty().map(width -> width.doubleValue() < MIN_BAR_WIDTH ? "Group" : "Group columns"));
         return bar;
     }
 
     private void createTrail() {
         trail.getChildren().clear();
-        if (shown.shape() != null) {
+        if (shown.found() != null) {
+            addTrailLink("", Place.of(model), false);
+            addTrailLink("JSONPath", shown, true);
+        } else if (shown.shape() != null) {
             shown.shape().trail().forEach(shape -> addTrailLink(shape.name(), Place.of(shape), shape == shown.shape()));
             trail.getChildren().add(Nodes.label("in all the records", "hint", "small"));
         } else {
             shown.location().trail().forEach(place ->
-                addTrailLink(place.getParent() == null ? "" : place.label(), new Place(place, null), place == shown.location()));
+                addTrailLink(place.getParent() == null ? "" : place.label(), Place.at(place), place == shown.location()));
         }
         facts.setText(describeAround());
     }
@@ -329,8 +535,9 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
         }
         final var all = records.rows();
         final var searched = search;
+        final var filtered = filter;
         final var orders = table.getSortOrder().stream().filter(DataColumn.class::isInstance).map(DataColumn.class::cast).map(DataColumn::order).toList();
-        filling = Background.compute(large, () -> JsonOrder.sort(searched.filterRows(all), orders), found -> {
+        filling = Background.compute(large, () -> JsonOrder.sort(filtered.filterRows(searched.filterRows(all)), orders), found -> {
             rows.setAll(found);
             rowCount.setText(found.size() == all.size() ? all.size() + " rows" : found.size() + " of " + all.size() + " rows");
             table.setPlaceholder(createPlaceholder());
@@ -341,16 +548,31 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
                 table.getSelectionModel().selectFirst();
             }
             showDetails(table.getSelectionModel().getSelectedItem());
-        }, rowCount::setText);
+        }, failure -> {
+            rows.clear();
+            showFailure(failure);
+        });
     }
 
     private Node createPlaceholder() {
+        if (shown.found() != null && records.rows().isEmpty()) {
+            return new Label("The expression finds nothing in this response.");
+        }
+        if (filter.isActive()) {
+            final var clear = new Hyperlink("Clear the filter");
+            clear.setOnAction(_ -> filterBar.clear());
+            return createPlaceholder(search.isActive() ? "No row matches both the search and the filter." : "No row matches the filter.", clear);
+        }
         if (!search.isActive() || search.count() == 0) {
             return new Label(search.isActive() ? "No match" : "Nothing to show");
         }
         final var all = new Hyperlink("Search in the whole response");
         all.setOnAction(_ -> go(Place.of(model)));
-        final var box = new VBox(6, new Label("No match here, but there are matches in other parts."), all);
+        return createPlaceholder("No match here, but there are matches in other parts.", all);
+    }
+
+    private static Node createPlaceholder(String text, Hyperlink link) {
+        final var box = new VBox(6, new Label(text), link);
         box.setAlignment(Pos.CENTER);
         return box;
     }
@@ -380,10 +602,29 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
     }
 
     /**
+     * Leaves out what is around the table when there is no room for it. The user can still ask for the details.
+     */
+    void fit(double width) {
+        final var small = width < MIN_WIDTH_WITH_PARTS;
+        // Without a width, it is not in the window yet
+        if (width <= 0 || small == narrow) {
+            return;
+        }
+        narrow = small;
+        if (narrow) {
+            detailsWaiting = detailsButton.isSelected();
+            detailsButton.setSelected(false);
+        } else if (detailsWaiting) {
+            detailsButton.setSelected(true);
+        }
+        arrange();
+    }
+
+    /**
      * Puts next to the table only what is useful for what is shown.
      */
     private void arrange() {
-        final var hasOutline = settings.outline() && !model.children().isEmpty();
+        final var hasOutline = settings.outline() && !model.children().isEmpty() && !narrow;
         final var hasDetails = detailsButton.isSelected() && !shown.isRecord();
         final var panes = new ArrayList<Node>();
         if (hasOutline) {
@@ -396,13 +637,10 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
         if (split.getItems().equals(panes)) {
             return;
         }
-        final var positions = split.getDividerPositions();
-        if (split.getItems().contains(outline)) {
-            outlinePosition = positions[0];
+        if (!arrangedNarrow) {
+            keepPositions();
         }
-        if (split.getItems().contains(details)) {
-            detailsPosition = positions[positions.length - 1];
-        }
+        arrangedNarrow = narrow;
         split.getItems().setAll(panes);
         SplitPane.setResizableWithParent(outline, false);
         if (hasOutline) {
@@ -413,19 +651,35 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
         }
     }
 
+    private void keepPositions() {
+        final var positions = split.getDividerPositions();
+        if (split.getItems().contains(outline)) {
+            outlinePosition = positions[0];
+        }
+        if (split.getItems().contains(details)) {
+            detailsPosition = positions[positions.length - 1];
+        }
+    }
+
     private void createColumns() {
         table.getSortOrder().clear();
         table.getColumns().clear();
         Nodes.show(emptyColumns, false);
+        final var all = records.columns();
+        Nodes.show(columnCount, !shown.isRecord() && all.size() > MAX_COLUMNS);
         if (shown.isRecord()) {
             return;
         }
-        table.getColumns().add(createPlaceColumn());
-        records.columns().forEach(column -> table.getColumns().add(createColumn(column, Function.identity())));
+        columnCount.setText("first " + MAX_COLUMNS + " of " + all.size() + " columns");
+        final var columns = all.stream().limit(MAX_COLUMNS).toList();
+        final var created = new ArrayList<TableColumn<JsonLocation, ?>>(List.of(createPlaceColumn()));
+        columns.forEach(column -> created.add(createColumn(column, "", Function.identity())));
+        table.getColumns().setAll(created);
         if (records.mixed()) {
-            table.getColumns().add(createValueColumn("Value", row -> row.getNode().isObject() ? null : row));
+            table.getColumns().add(createValueColumn(JsonRecords.VALUE_COLUMN, JsonRecords.VALUE_COLUMN,
+                row -> row.getNode().isObject() ? null : row));
         }
-        final var hidden = records.columns().stream().filter(JsonColumn::empty).count();
+        final var hidden = columns.stream().filter(JsonColumn::empty).count();
         emptyColumns.setText("Show " + hidden + (hidden == 1 ? " empty column" : " empty columns"));
         Nodes.show(emptyColumns, hidden > 0 && settings.hideEmptyColumns());
         updateHeaders(table.getColumns());
@@ -435,41 +689,84 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
      * The index in the list, or the whole path when the rows come from many lists.
      */
     private TableColumn<JsonLocation, JsonLocation> createPlaceColumn() {
-        final var many = shown.shape() != null;
-        final var column = new DataColumn(many ? "Path" : "#", row -> IntNode.valueOf(row.getIndex()));
+        final var many = shown.location() == null;
+        final var column = new DataColumn(many ? "Path" : "#", "", row -> IntNode.valueOf(row.getIndex()));
         column.setCellValueFactory(cell -> new ReadOnlyObjectWrapper<>(cell.getValue()));
         column.setCellFactory(_ -> new PlaceCell(many));
         // Only one list has an index for each of its rows
         column.setSortable(!many);
-        column.setPrefWidth(many ? 150 : 50);
+        final var longest = many ? records.rows().stream().limit(WIDTH_SAMPLE).mapToInt(row -> PlaceCell.describe(row).length()).max().orElse(0) : 0;
+        column.setPrefWidth(many ? Math.clamp(longest * 7.8 + 22, 100, 320) : 50);
         return column;
     }
 
-    private TableColumn<JsonLocation, JsonLocation> createColumn(JsonColumn column, Function<JsonLocation, JsonLocation> owner) {
+    /**
+     * @param around the path of the group which the column is in, with a dot at its end, or an empty text
+     */
+    private TableColumn<JsonLocation, JsonLocation> createColumn(JsonColumn column, String around, Function<JsonLocation, JsonLocation> owner) {
         final Function<JsonLocation, JsonLocation> value = owner.andThen(place -> place == null ? null : place.child(column.name()));
         final TableColumn<JsonLocation, JsonLocation> created;
         if (column.children().isEmpty()) {
-            created = createValueColumn(column.name(), value);
+            created = createValueColumn(column.name(), around + column.name(), value);
         } else {
             created = new TableColumn<>(column.name());
-            column.children().forEach(child -> created.getColumns().add(createColumn(child, value)));
+            column.children().forEach(child -> created.getColumns().add(createColumn(child, around + column.name() + ".", value)));
         }
         created.setVisible(!column.empty() || !settings.hideEmptyColumns());
         return created;
     }
 
-    private TableColumn<JsonLocation, JsonLocation> createValueColumn(String title, Function<JsonLocation, JsonLocation> value) {
-        final var column = new DataColumn(title, row -> {
+    private TableColumn<JsonLocation, JsonLocation> createValueColumn(String title, String path, Function<JsonLocation, JsonLocation> value) {
+        final var column = new DataColumn(title, path, row -> {
             final var found = value.apply(row);
             return found == null ? null : found.getNode();
         });
+        column.setContextMenu(new ContextMenu(createItem("Filter by " + path + "…", () -> filterBar.start(JsonFilter.writeStart(path) + "= ")),
+            createItem("Summary of " + path, () -> showSummary(column))));
         column.setCellValueFactory(cell -> new ReadOnlyObjectWrapper<>(value.apply(cell.getValue())));
         column.setCellFactory(_ -> new ValueCell());
         final var longest = records.rows().stream().limit(WIDTH_SAMPLE).map(value).mapToInt(location ->
             location == null ? 0 : Json.preview(location.getNode()).length() + (location.getNode().isContainer() ? 5 : 0)).max().orElse(0);
         // A little more than the title, for the arrow of the sort
-        column.setPrefWidth(Math.clamp(Math.max(title.length() + 2, longest) * 7.4 + 22, 56, 320));
+        column.setPrefWidth(Math.clamp(Math.max(title.length() + 2, longest) * 7.8 + 22, 56, 320));
         return column;
+    }
+
+    /**
+     * What the menu of a value has for its column.
+     */
+    private List<MenuItem> createColumnItems(DataColumn column, JsonLocation location) {
+        if (column.path.isEmpty()) {
+            return List.of();
+        }
+        final var value = Json.preview(location.getNode());
+        final var items = new ArrayList<MenuItem>(List.of(new SeparatorMenuItem()));
+        if (!location.getNode().isContainer() && FilterBar.canWrite(value)) {
+            final var same = JsonFilter.write(column.path, true, value);
+            final var other = JsonFilter.write(column.path, false, value);
+            items.add(createItem("Keep only " + same, () -> filterBar.add(same)));
+            items.add(createItem("Leave out " + same, () -> filterBar.add(other)));
+        }
+        items.add(createItem("Summary of " + column.path, () -> showSummary(column)));
+        return items;
+    }
+
+    /**
+     * Sums up a column for the rows which are shown now.
+     */
+    private void showSummary(DataColumn column) {
+        final var summed = List.copyOf(rows);
+        final var title = column.getStyleableNode();
+        new SummaryPopup(column.path, rowCount.getText(), filterBar::add)
+            .open(title == null ? table : title, large, () -> JsonSummary.of(summed, column.value));
+    }
+
+    private static MenuItem createItem(String text, Runnable action) {
+        final var item = new MenuItem(text);
+        // The name of a column may have an underscore
+        item.setMnemonicParsing(false);
+        item.setOnAction(_ -> action.run());
+        return item;
     }
 
     private static void showAll(List<? extends TableColumn<JsonLocation, ?>> columns) {
@@ -521,15 +818,17 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
     }
 
     /**
-     * What is shown: either a place of the answer, or a part of the model which is in many places.
-     *
-     * @param location null for a part
-     * @param shape    null for a place
+     * What is shown: a place of the answer, a part of the model which is in many places, or what an expression has found. Only
+     * one of them is not null.
      */
-    private record Place(JsonLocation location, JsonShape shape) {
+    private record Place(JsonLocation location, JsonShape shape, Found found) {
+
+        private static Place at(JsonLocation location) {
+            return new Place(location, null, null);
+        }
 
         private static Place of(JsonShape shape) {
-            return shape.single().map(location -> new Place(location, null)).orElseGet(() -> new Place(null, shape));
+            return shape.single().map(Place::at).orElseGet(() -> new Place(null, shape, null));
         }
 
         /** Whether it is a single object, which is shown as a tree and not as a table. */
@@ -539,15 +838,21 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
 
         private List<JsonLocation> rows() {
             if (location == null) {
-                return shape.records();
+                return found == null ? shape.records() : found.rows;
             }
             return location.getNode().isArray() ? location.children() : List.of(location);
         }
 
         private boolean isSameAs(Place other) {
+            if (found != null || other.found != null) {
+                return found != null && other.found != null && found.expression.equals(other.found.expression);
+            }
             return shape == other.shape && (location == null || other.location != null && location.path().equals(other.location.path()));
         }
 
+    }
+
+    private record Found(String expression, List<JsonLocation> rows) {
     }
 
     /**
@@ -555,10 +860,13 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
      */
     private static final class DataColumn extends TableColumn<JsonLocation, JsonLocation> {
 
+        /** The name of the column in the filter. */
+        private final String path;
         private final Function<JsonLocation, JsonNode> value;
 
-        private DataColumn(String title, Function<JsonLocation, JsonNode> value) {
+        private DataColumn(String title, String path, Function<JsonLocation, JsonNode> value) {
             super(title);
+            this.path = path;
             this.value = value;
         }
 
@@ -584,8 +892,13 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
             if (empty || location == null) {
                 JsonCells.clear(this);
             } else {
-                JsonCells.showName(this, whole ? location.path().substring(1) : String.valueOf(location.getIndex()), JsonSearch.NONE);
+                JsonCells.showName(this, whole ? describe(location) : String.valueOf(location.getIndex()), JsonSearch.NONE);
             }
+        }
+
+        /** The whole path, without the sign of the answer itself. */
+        private static String describe(JsonLocation location) {
+            return location.path().substring(1);
         }
 
     }
@@ -594,7 +907,8 @@ final class JsonExplorer extends BorderPane implements InnerModel.Owner {
 
         private ValueCell() {
             getStyleClass().add("value-cell");
-            JsonCells.addMenu(this, this::getItem, JsonExplorer.this::show);
+            JsonCells.addMenu(this, this::getItem, JsonExplorer.this::show,
+                location -> getTableColumn() instanceof DataColumn column ? createColumnItems(column, location) : List.of());
         }
 
         @Override

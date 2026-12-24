@@ -13,6 +13,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public record JsonRecords(List<JsonLocation> rows, List<JsonColumn> columns, boolean mixed) {
 
+    /** The name of the column of their own. */
+    public static final String VALUE_COLUMN = "Value";
+
     public static final JsonRecords NONE = new JsonRecords(List.of(), List.of(), false);
 
     public static JsonRecords of(List<JsonLocation> rows, boolean grouped) {

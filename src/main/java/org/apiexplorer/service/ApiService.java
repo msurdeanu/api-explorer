@@ -6,6 +6,7 @@ import org.apiexplorer.domain.Api;
 import org.apiexplorer.domain.ApiException;
 import org.apiexplorer.domain.Environment;
 import org.apiexplorer.domain.FileNames;
+import org.apiexplorer.domain.SavedValues;
 import org.apiexplorer.domain.Workspace;
 import org.apiexplorer.openapi.ApiDocument;
 import org.apiexplorer.openapi.DocumentLoader;
@@ -18,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * The APIs of a workspace, and their documents. What changes a workspace returns it as it is after the change.
@@ -106,12 +108,11 @@ public class ApiService {
      * Keeps a copy of the document in the workspace, in place of the previous one.
      */
     public Workspace saveCopy(Workspace workspace, Api api, LoadedDocument loaded) {
-        final var changed = new Api(api.id(), api.name(), api.source(), loaded.fileName(), api.environments());
-        return saveDocument(workspace, changed, loaded, api.copy());
+        return saveDocument(workspace, api.withDocument(api.source(), loaded.fileName()), loaded, api.copy());
     }
 
     public Workspace deleteCopy(Workspace workspace, Api api) {
-        final var saved = save(workspace, new Api(api.id(), api.name(), api.source(), "", api.environments()));
+        final var saved = save(workspace, api.withDocument(api.source(), ""));
         files.deleteDocument(workspace.directory(), api.id(), api.copy());
         return saved;
     }
@@ -120,7 +121,7 @@ public class ApiService {
      * Puts another file in place of the document which is in the workspace.
      */
     public Workspace replaceDocument(Workspace workspace, Api api, LoadedDocument loaded) {
-        return saveDocument(workspace, new Api(api.id(), api.name(), loaded.fileName(), "", api.environments()), loaded, api.source());
+        return saveDocument(workspace, api.withDocument(loaded.fileName(), ""), loaded, api.source());
     }
 
     /**
@@ -128,6 +129,23 @@ public class ApiService {
      */
     public List<String> findEnvironmentIds(Workspace workspace, Api api) {
         return files.findEnvironmentIds(workspace.directory(), api.id());
+    }
+
+    /**
+     * Saves values for an endpoint, in place of the previous ones with the same id.
+     */
+    public Workspace saveValues(Workspace workspace, Api api, SavedValues values) {
+        final var saved = values.id().isEmpty()
+            ? values.withId(FileNames.create(values.name() + " " + values.endpoint(), "values", files.findValueIds(workspace.directory(), api.id()))) : values;
+        return save(workspace, api.withValues(Stream.concat(withoutValues(api, saved.id()), Stream.of(saved)).toList()));
+    }
+
+    public Workspace deleteValues(Workspace workspace, Api api, String id) {
+        return save(workspace, api.withValues(withoutValues(api, id).toList()));
+    }
+
+    private static Stream<SavedValues> withoutValues(Api api, String id) {
+        return api.values().stream().filter(values -> !values.id().equals(id));
     }
 
     private Workspace saveDocument(Workspace workspace, Api api, LoadedDocument loaded, String previousName) {

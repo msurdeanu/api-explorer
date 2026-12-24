@@ -66,6 +66,37 @@ final class YamlText {
     }
 
     /**
+     * A text which is kept as it is, with its spaces and its lines, or null when it is not there.
+     */
+    static String rawText(Map<String, Object> properties, String name) {
+        return properties.get(name) instanceof String value ? value : null;
+    }
+
+    /**
+     * The maps of texts inside a property, by their names.
+     */
+    static Map<String, Map<String, String>> textMaps(Map<String, Object> properties, String name) {
+        final var result = new LinkedHashMap<String, Map<String, String>>();
+        if (properties.get(name) instanceof Map<?, ?> values) {
+            final var maps = toMap(values);
+            maps.keySet().forEach(key -> result.put(key, textMap(maps, key)));
+        }
+        return result;
+    }
+
+    /**
+     * The lists of texts inside a property, by their names.
+     */
+    static Map<String, List<String>> textsMap(Map<String, Object> properties, String name) {
+        final var result = new LinkedHashMap<String, List<String>>();
+        if (properties.get(name) instanceof Map<?, ?> values) {
+            final var lists = toMap(values);
+            lists.keySet().forEach(key -> result.put(key, texts(lists, key)));
+        }
+        return result;
+    }
+
+    /**
      * A list whose items have properties of their own.
      */
     static List<Map<String, Object>> maps(Map<String, Object> properties, String name) {

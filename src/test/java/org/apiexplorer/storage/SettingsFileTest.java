@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -100,6 +101,19 @@ class SettingsFileTest {
         assertThat(file).hasContent("views:\n  raw: [\n");
 
         Files.writeString(file, "appearance: {theme: DARK}\n");
+        assertThat(settings.read(SettingKey.THEME)).contains("DARK");
+        assertThat(settings.problem()).isEmpty();
+    }
+
+    @Test
+    void usesTheDefaultsWhileTheFileCannotBeRead() throws IOException {
+        Files.write(file, "# Bra\u00BAov\nappearance: {theme: DARK}\n".getBytes(StandardCharsets.ISO_8859_1));
+
+        assertThat(settings.read(SettingKey.THEME)).isEmpty();
+        assertThat(settings.problem()).contains("settings.yaml", "UTF-8");
+        assertThatThrownBy(() -> settings.write(Map.of(SettingKey.THEME, "DARK"))).isInstanceOf(ApiException.class);
+
+        Files.writeString(file, "# Brașov\nappearance: {theme: DARK}\n");
         assertThat(settings.read(SettingKey.THEME)).contains("DARK");
         assertThat(settings.problem()).isEmpty();
     }

@@ -29,7 +29,14 @@ final class JsonOutline extends TreeView<JsonShape> {
         });
     }
 
+    /**
+     * @param shape null when what is shown is not a part of the model
+     */
     void select(JsonShape shape) {
+        if (shape == null) {
+            getSelectionModel().clearSelection();
+            return;
+        }
         TreeItem<JsonShape> item = getRoot();
         for (final var part : shape.trail()) {
             item.setExpanded(true);

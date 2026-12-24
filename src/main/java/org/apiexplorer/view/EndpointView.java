@@ -1,13 +1,22 @@
 package org.apiexplorer.view;
 
 import atlantafx.base.theme.Styles;
+import javafx.application.Platform;
+import javafx.beans.InvalidationListener;
+import javafx.beans.WeakInvalidationListener;
+import javafx.beans.property.ReadOnlyStringProperty;
+import javafx.beans.property.SimpleStringProperty;
+import javafx.beans.property.StringProperty;
 import javafx.concurrent.Task;
+import javafx.css.PseudoClass;
+import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.Label;
 import javafx.scene.control.MenuButton;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.ScrollPane;
@@ -17,12 +26,17 @@ import javafx.scene.control.TabPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.Tooltip;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyCodeCombination;
+import javafx.scene.input.KeyCombination;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
 import org.apiexplorer.domain.ApiException;
 import org.apiexplorer.domain.Environment;
 import org.apiexplorer.domain.OAuthLogin;
+import org.apiexplorer.domain.RequestValues;
+import org.apiexplorer.domain.SavedValues;
 import org.apiexplorer.domain.SettingKey;
 import org.apiexplorer.http.ApiRequest;
 import org.apiexplorer.http.ApiResponse;
@@ -34,10 +48,12 @@ import org.apiexplorer.http.RequestBuilder;
 import org.apiexplorer.http.RequestInput;
 import org.apiexplorer.http.Variables;
 import org.apiexplorer.openapi.Operation;
+import org.apiexplorer.openapi.Place;
 import org.apiexplorer.openapi.SecurityScheme;
 import org.apiexplorer.service.SettingService;
 
 import java.nio.file.InvalidPathException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +68,12 @@ import java.util.stream.Collectors;
  */
 final class EndpointView extends BorderPane {
 
+    private static final KeyCombination SEND = Command.shortcut(KeyCode.ENTER);
+    private static final KeyCombination SEARCH = Command.shortcut(KeyCode.F);
+    private static final KeyCombination HIDE = new KeyCodeCombination(KeyCode.F11);
+    /** In a narrower header, the buttons have shorter names, to leave room for the path. */
+    private static final double MIN_HEADER_WIDTH = 700;
+    private static final PseudoClass FAVORITE = PseudoClass.getPseudoClass("favorite");
     private static final Set<String> SAFE_METHODS = Set.of("GET", "HEAD", "OPTIONS", "TRACE");
 
     private final ApiSession session;
@@ -68,10 +90,23 @@ final class EndpointView extends BorderPane {
     /** Has the response or the comparison in it. */
     private final BorderPane result = new BorderPane();
     private final SplitPane split = new SplitPane();
-    private final ToggleButton hideButton = new ToggleButton("Hide request");
+    private final ToggleButton hideButton = new ToggleButton();
+    private final Button favoriteButton = new Button();
     private final Button sendButton = new Button("Send");
-    private final MenuButton compareButton = new MenuButton("Compare with");
+    private final MenuButton compareButton = new MenuButton();
 
+    /** The path, with the values it was sent with. */
+    private final StringProperty title = new SimpleStringProperty();
+    /** Kept here, because the API keeps them only as long as this view is in use. */
+    private final InvalidationListener onEnvironments = _ -> fillCompareMenu();
+    private final InvalidationListener onEndpoints = _ -> showFavorite();
+    /** What was filled in from the beginning. */
+    private final RequestValues initial;
+    private final SavedValuesMenu savedValues;
+    /** What could not be filled in. */
+    private final Label notice = Nodes.wrapped("", "notice");
+    /** Whether it was sent, or the user wants to keep it open. */
+    private boolean pinned;
     private Task<?> sending;
     /** Where the request ends, kept while it is hidden. */
     private double divider;
@@ -79,7 +114,7 @@ final class EndpointView extends BorderPane {
     private ComparisonPane comparison;
 
     EndpointView(ApiSession session, Operation operation, HttpExecutor executor, OAuthTokens tokens, SettingService settingService,
-                 Runnable onEditEnvironments) {
+                 Runnable onEditEnvironments, WorkspaceBar workspaceBar) {
         this.session = session;
         this.operation = operation;
         this.executor = executor;
@@ -92,11 +127,13 @@ final class EndpointView extends BorderPane {
         body = operation.body() == null ? null
             : new BodyEditor(operation.body(), session.document().schemas(), settingService.isOn(SettingKey.BODY_AS_FORM));
 
-        final var inputs = createRequestTabs();
+        savedValues = new SavedValuesMenu(session, operation, workspaceBar, this::readInputs, this::fill);
+        final var inputs = createRequestPane();
         split.getItems().addAll(inputs, result);
         split.setOrientation(readOrientation());
         final var small = body == null && operation.parameters().size() < 4;
         split.setDividerPositions(split.getOrientation() == Orientation.VERTICAL && small ? 0.28 : 0.42);
+        favoriteButton.setTooltip(new Tooltip());
         hideButton.setMinWidth(USE_PREF_SIZE);
         hideButton.setTooltip(new Tooltip("Gives the whole height to the response (F11)"));
         hideButton.selectedProperty().addListener((_, _, hidden) -> {
@@ -109,17 +146,167 @@ final class EndpointView extends BorderPane {
             }
         });
         fillCompareMenu();
-        session.environments().addListener((_, _, _) -> fillCompareMenu());
+        session.environments().addListener(new WeakInvalidationListener(onEnvironments));
+        showFavorite();
+        session.endpoints().addListener(new WeakInvalidationListener(onEndpoints));
         setTop(createHeader());
         setCenter(split);
+        title.set(operation.path());
+        initial = readInputs();
     }
 
-    void send() {
+    Operation operation() {
+        return operation;
+    }
+
+    /**
+     * What tells it apart from another tab with the same endpoint.
+     */
+    ReadOnlyStringProperty titleProperty() {
+        return title;
+    }
+
+    /**
+     * The method and the title.
+     */
+    String describe() {
+        return operation.method() + " " + title.get();
+    }
+
+    /**
+     * Whether there is something in it which the user would miss.
+     */
+    boolean isUsed() {
+        if (pinned || body != null && body.fields() != null && body.fields().hasFile()) {
+            return true;
+        }
+        try {
+            return !readInputs().equals(initial);
+        } catch (ApiException _) {
+            // Something was started, but is not finished
+            return true;
+        }
+    }
+
+    void pin() {
+        pinned = true;
+    }
+
+    /**
+     * Fills in the same as in another view of the same endpoint.
+     */
+    void copyFrom(EndpointView other) {
+        parameters.copyFrom(other.parameters);
+        if (body != null) {
+            body.copyFrom(other.body);
+        }
+        headers.setText(other.headers.getText());
+        title.set(other.title.get());
+    }
+
+    /**
+     * What can be done with this endpoint now.
+     */
+    List<Command> commands() {
+        final var found = new ArrayList<Command>();
+        if (sending == null) {
+            found.add(new Command(Command.REQUEST, "Send the request", this::send).withKeys(SEND).withHint(describe()));
+            session.others().forEach(environment ->
+                found.add(new Command(Command.REQUEST, "Compare with " + environment.name(), () -> compareWith(environment)).withHint(environment.server())));
+        } else {
+            found.add(new Command(Command.REQUEST, "Cancel the request", this::cancel).withHint(describe()));
+        }
+        found.add(new Command(Command.REQUEST, hideButton.isSelected() ? "Show the request" : "Hide the request", hideButton::fire).withKeys(HIDE)
+            .withHint("To leave the whole height to the response"));
+        found.add(new Command(Command.REQUEST, session.isFavorite(operation) ? "Remove from favorites" : "Add to favorites", favoriteButton::fire)
+            .withHint(operation.key()));
+        found.add(new Command(Command.REQUEST, "Save the values…", savedValues::askAndSave).withHint("To fill them in again later"));
+        if (!savedValues.find().isEmpty()) {
+            found.add(new Command(Command.REQUEST, "Rename or delete saved values", this::showSavedValues));
+        }
+        found.add(new Command(Command.RESPONSE, "Search in the response", this::focusSearch).withKeys(SEARCH));
+        found.addAll(comparison == null ? response.commands() : comparison.commands());
+        return found;
+    }
+
+    /**
+     * Fills in values which were saved for this endpoint.
+     */
+    void fill(SavedValues saved) {
+        savedValues.fill(saved);
+    }
+
+    private void fill(RequestValues values) {
+        parameters.fill(values.parameters());
+        headers.setText(values.headers());
+        if (body != null && body.fields() != null) {
+            body.fields().fill(values.parameters());
+        } else if (body != null && values.body() != null) {
+            body.fill(values.body());
+        }
+        showMissing(values);
+    }
+
+    /**
+     * Tells what has no place in the form, because the document is not the same as when the values were saved.
+     */
+    private void showMissing(RequestValues values) {
+        final var fields = readTexts();
+        final var missing = new ArrayList<String>();
+        values.parameters().forEach((place, texts) -> texts.keySet().stream()
+            .filter(name -> !fields.getOrDefault(place, Map.of()).containsKey(name)).map(name -> name + " (" + place + ")").forEach(missing::add));
+        if (values.body() != null && (body == null || body.fields() != null)) {
+            missing.add("the body");
+        }
+        notice.setText(missing.isEmpty() ? "" : "The endpoint no longer has " + String.join(", ", missing) + ", so it was not filled in.");
+        Nodes.show(notice, !missing.isEmpty());
+    }
+
+    private RequestValues readInputs() {
+        return new RequestValues(readTexts(), headers.getText(), body == null ? null : body.text());
+    }
+
+    private Map<String, Map<String, String>> readTexts() {
+        final var texts = parameters.texts();
+        if (body != null && body.fields() != null) {
+            texts.putAll(body.fields().texts());
+        }
+        return texts;
+    }
+
+    private void showSavedValues() {
+        if (hideButton.isSelected()) {
+            hideButton.fire();
+        }
+        // After it has its place in the window
+        Platform.runLater(savedValues::show);
+    }
+
+    /**
+     * The path and the query with what is filled in, and without what is not.
+     */
+    private String describeInputs() {
+        var path = operation.path();
+        final var query = new ArrayList<String>();
+        for (final var entry : parameters.values().entrySet()) {
+            final var name = entry.getKey().name();
+            final var value = String.join(",", entry.getValue());
+            if (entry.getKey().place() == Place.PATH) {
+                path = path.replace("{" + name + "}", value);
+            } else if (entry.getKey().place() == Place.QUERY) {
+                query.add(name + "=" + value);
+            }
+        }
+        // In a single line, also when a value is JSON
+        return (query.isEmpty() ? path : path + "?" + String.join("&", query)).replaceAll("\\s+", " ");
+    }
+
+    private void send() {
         final var environment = session.environment();
         if (sending != null || !confirm(List.of(environment)) || !confirmServers(List.of(environment))) {
             return;
         }
-        prepareAndRun(() -> {
+        prepareAndRun(List.of(environment), () -> {
             final var prepared = prepare(environment);
             start(List.of(prepared), () -> {
                 final var request = authorize(prepared);
@@ -131,6 +318,20 @@ final class EndpointView extends BorderPane {
                 keep(3L * sent.content().response().body().length);
             });
         });
+    }
+
+    /**
+     * Gives up on what is still on its way, and forgets the answer. What is filled in stays, for when it is opened again.
+     */
+    void close() {
+        if (sending != null) {
+            cancel();
+        }
+        session.responses().forget(this);
+        comparison = null;
+        result.setCenter(response);
+        response.showStart();
+        pinned = false;
     }
 
     /**
@@ -152,11 +353,7 @@ final class EndpointView extends BorderPane {
         return settingService.isOn(SettingKey.RESPONSE_ON_THE_RIGHT) ? Orientation.HORIZONTAL : Orientation.VERTICAL;
     }
 
-    void toggleRequest() {
-        hideButton.setSelected(!hideButton.isSelected());
-    }
-
-    void focusSearch() {
+    private void focusSearch() {
         if (comparison == null) {
             response.focusSearch();
         } else {
@@ -172,7 +369,7 @@ final class EndpointView extends BorderPane {
         if (sending != null || !confirm(List.of(environment, other)) || !confirmServers(List.of(environment, other))) {
             return;
         }
-        prepareAndRun(() -> {
+        prepareAndRun(List.of(environment, other), () -> {
             final var prepared = List.of(prepare(environment), prepare(other));
             start(prepared, () -> {
                 final var requests = List.of(authorize(prepared.getFirst()), authorize(prepared.getLast()));
@@ -220,7 +417,6 @@ final class EndpointView extends BorderPane {
                 if (alert.showAndWait().filter(ButtonType.OK::equals).isEmpty()) {
                     return false;
                 }
-                session.acceptServer(target);
             }
         }
         return true;
@@ -266,11 +462,15 @@ final class EndpointView extends BorderPane {
         }
     }
 
-    private void prepareAndRun(Runnable action) {
+    /**
+     * @param targets the environments, whose servers the user has just accepted
+     */
+    private void prepareAndRun(List<Environment> targets, Runnable action) {
         comparison = null;
         result.setCenter(response);
         session.responses().forget(this);
         try {
+            targets.stream().filter(session::isServerChanged).forEach(session::acceptServer);
             action.run();
         } catch (ApiException | InvalidPathException exception) {
             response.showFailure(exception.getMessage());
@@ -284,7 +484,7 @@ final class EndpointView extends BorderPane {
      */
     private void keep(long size) {
         final var limit = settingService.isOn(SettingKey.KEEP_RESPONSES) ? Runtime.getRuntime().maxMemory() / 2 : 0;
-        session.responses().keep(this, size, limit, this::release);
+        session.responses().keep(this, size, limit, () -> getScene() != null, this::release);
     }
 
     /**
@@ -297,6 +497,9 @@ final class EndpointView extends BorderPane {
     }
 
     private <T> void start(List<Prepared> requests, Callable<T> work, Consumer<T> onResult) {
+        session.addRecent(operation);
+        pinned = true;
+        title.set(describeInputs());
         sendButton.setDisable(true);
         compareButton.setDisable(true);
         final var inBrowser = requests.stream().flatMap(request -> request.logins().values().stream()).anyMatch(tokens::needsBrowser);
@@ -320,6 +523,13 @@ final class EndpointView extends BorderPane {
         sending = null;
         sendButton.setDisable(false);
         compareButton.setDisable(false);
+    }
+
+    private void showFavorite() {
+        final var favorite = session.isFavorite(operation);
+        favoriteButton.setText(favorite ? "★" : "☆");
+        favoriteButton.pseudoClassStateChanged(FAVORITE, favorite);
+        favoriteButton.getTooltip().setText(favorite ? "Remove from favorites" : "Add to favorites");
     }
 
     private void fillCompareMenu() {
@@ -354,18 +564,42 @@ final class EndpointView extends BorderPane {
             details.setMaxWidth(600);
             summary.setTooltip(details);
         }
+        favoriteButton.getStyleClass().addAll(Styles.FLAT, "favorite-button");
+        favoriteButton.setMinWidth(USE_PREF_SIZE);
+        favoriteButton.setOnAction(_ -> session.toggleFavorite(operation));
         sendButton.getStyleClass().add(Styles.ACCENT);
         sendButton.setMinWidth(90);
         compareButton.setMinWidth(USE_PREF_SIZE);
         sendButton.setOnAction(_ -> send());
-        final var header = new HBox(12, Nodes.methodBadge(operation.method()), path, summary);
+        final var header = new HBox(12, Nodes.methodBadge(operation.method()), path, favoriteButton, summary);
         if (operation.deprecated()) {
             header.getChildren().add(Nodes.badge("deprecated", "status", "status-4"));
         }
         header.getChildren().addAll(Nodes.space(), hideButton, compareButton, sendButton);
         header.setAlignment(Pos.CENTER_LEFT);
         header.getStyleClass().add("toolbar");
+        final var wide = header.widthProperty().map(width -> width.doubleValue() >= MIN_HEADER_WIDTH);
+        hideButton.textProperty().bind(wide.map(enough -> enough ? "Hide request" : "Hide"));
+        compareButton.textProperty().bind(wide.map(enough -> enough ? "Compare with" : "Compare"));
+        Nodes.show(summary, wide.getValue());
+        wide.addListener((_, _, enough) -> {
+            Nodes.show(summary, enough);
+            // The window is being laid out, so what is around the header does not know yet how narrow it can be
+            Platform.runLater(header::requestLayout);
+        });
         return header;
+    }
+
+    private BorderPane createRequestPane() {
+        // Next to the names of the tabs, where there is nothing else
+        final var tabs = new StackPane(createRequestTabs(), savedValues);
+        StackPane.setAlignment(savedValues, Pos.TOP_RIGHT);
+        StackPane.setMargin(savedValues, new Insets(6, 12, 0, 0));
+        final var pane = new BorderPane(tabs);
+        pane.setTop(notice);
+        notice.setMinHeight(USE_PREF_SIZE);
+        Nodes.show(notice, false);
+        return pane;
     }
 
     private TabPane createRequestTabs() {

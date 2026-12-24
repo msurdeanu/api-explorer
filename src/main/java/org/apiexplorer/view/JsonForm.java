@@ -23,6 +23,7 @@ import org.apiexplorer.openapi.Parameter;
 import org.apiexplorer.openapi.Place;
 import org.apiexplorer.openapi.ValueKind;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -34,8 +35,12 @@ final class JsonForm extends ScrollPane {
 
     /** The boxes further inside open only on demand, unless there is something in them. */
     private static final int OPEN_DEPTH = 1;
+    /** With more fields than this, what is typed is shown late, so the other boxes stay closed until the user opens them. */
+    private static final int MAX_OPEN_FIELDS = 150;
 
     private final Runnable onChanged;
+    /** How many fields may still be made without being asked for. */
+    private int left = MAX_OPEN_FIELDS;
 
     /**
      * Shows a form.
@@ -66,6 +71,7 @@ final class JsonForm extends ScrollPane {
             final var value = property.getValue();
             final var remove = property.isFree() ? createButton("✕", "Remove", () -> {
                 object.remove(property);
+                left = MAX_OPEN_FIELDS;
                 fillObject(box, object, depth);
                 onChanged.run();
             }) : null;
@@ -88,33 +94,56 @@ final class JsonForm extends ScrollPane {
         if (object.isOpen()) {
             box.getChildren().add(createLink("Add a property", () -> {
                 object.add();
+                left = MAX_OPEN_FIELDS;
                 fillObject(box, object, depth);
             }));
         }
     }
 
     private void fillList(VBox box, FormList list, int depth) {
-        final var items = list.items();
-        box.getChildren().clear();
-        for (int i = 0; i < items.size(); i++) {
-            box.getChildren().add(createItem(box, list, items.get(i), i, depth));
-        }
+        box.getChildren().setAll(createItems(box, list, 0, list.items().size(), depth));
         box.getChildren().add(createLink("Add an item", () -> {
             list.add();
-            fillList(box, list, depth);
+            final var last = list.items().size() - 1;
+            box.getChildren().add(box.getChildren().size() - 1, createItem(box, list, list.items().getLast(), last, depth));
             onChanged.run();
             focusLast(box);
         }));
     }
 
+    /**
+     * Makes the items of a part of a list. When there are too many fields, the others are made on demand.
+     */
+    private List<Node> createItems(VBox box, FormList list, int start, int end, int depth) {
+        final var items = list.items();
+        final var created = new ArrayList<Node>();
+        for (int i = start; i < end && (i == start || left > 0); i++) {
+            created.add(createItem(box, list, items.get(i), i, depth));
+        }
+        final var next = start + created.size();
+        if (next < end) {
+            final var more = new Hyperlink("Show " + (end - next) + (end - next == 1 ? " more item" : " more items"));
+            more.setOnAction(_ -> {
+                left = MAX_OPEN_FIELDS;
+                final var place = box.getChildren().indexOf(more);
+                box.getChildren().remove(place);
+                box.getChildren().addAll(place, createItems(box, list, next, end, depth));
+            });
+            created.add(more);
+        }
+        return created;
+    }
+
     private Node createItem(VBox box, FormList list, FormValue item, int index, int depth) {
         final var copy = createButton("Copy", "Adds another item like this one", () -> {
             list.copy(item);
+            left = MAX_OPEN_FIELDS;
             fillList(box, list, depth);
             onChanged.run();
         });
         final var remove = createButton("✕", "Remove", () -> {
             list.remove(item);
+            left = MAX_OPEN_FIELDS;
             fillList(box, list, depth);
             onChanged.run();
         });
@@ -151,14 +180,17 @@ final class JsonForm extends ScrollPane {
         if (!property.getDescription().isEmpty()) {
             pane.setTooltip(new Tooltip(property.getDescription()));
         }
-        pane.expandedProperty().addListener((_, _, open) -> {
-            if (open && content.getChildren().isEmpty()) {
+        final var open = left > 0 && (depth < OPEN_DEPTH || isFilled(property.getValue()));
+        if (open) {
+            fill(content, property.getValue(), depth + 1);
+        }
+        pane.setExpanded(open);
+        pane.expandedProperty().addListener((_, _, expanded) -> {
+            if (expanded && content.getChildren().isEmpty()) {
+                left = MAX_OPEN_FIELDS;
                 fill(content, property.getValue(), depth + 1);
             }
         });
-        // It is expanded at first, and then nothing would be made
-        pane.setExpanded(false);
-        pane.setExpanded(depth < OPEN_DEPTH || isFilled(property.getValue()));
         return pane;
     }
 
@@ -179,6 +211,7 @@ final class JsonForm extends ScrollPane {
     }
 
     private Node createField(ValueKind kind, List<String> options, String hint, String current, Consumer<String> setter, BooleanSupplier wrong) {
+        left--;
         final var field = new ParameterField(new Parameter("", Place.FORM, kind, "", false, "", options, "", ""));
         final var input = field.getInput();
         input.setPromptText(hint);
@@ -194,6 +227,7 @@ final class JsonForm extends ScrollPane {
     }
 
     private TextField createNameField(FormObject.Property property) {
+        left--;
         final var name = new TextField(property.getName());
         name.setPromptText("Name");
         name.textProperty().addListener((_, _, entered) -> {

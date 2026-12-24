@@ -16,6 +16,14 @@ public record Operation(String method, String path, String id, String tag, Strin
                         String accept, Set<String> security) {
 
     /**
+     * What tells it apart from the others of its document, such as {@code GET /orders/{id}}. The id does not, because it may
+     * be missing, or be made by the server and change together with other endpoints.
+     */
+    public String key() {
+        return method + " " + path;
+    }
+
+    /**
      * Whether every word of the search is somewhere in the method, the path or the descriptions.
      */
     public boolean matches(String search) {

@@ -22,8 +22,44 @@
     -fx-border-color: transparent transparent -color-border-default transparent;
 }
 
+.favorite-button {
+    -fx-padding: 0 4px;
+    -fx-font-size: 1.3em;
+    -fx-text-fill: -color-fg-muted;
+}
+
+.favorite-button:favorite {
+    -fx-text-fill: -color-warning-emphasis;
+}
+
 .response-bar, .body-bar, .trail {
     -fx-padding: 6px 12px;
+}
+
+.filter-bar {
+    -fx-padding: 0 8px 6px 8px;
+}
+
+.path-bar {
+    -fx-padding: 0 12px 6px 12px;
+}
+
+.summary {
+    -fx-padding: 12px 14px;
+    -fx-background-color: -color-border-default, -color-bg-default;
+    -fx-background-insets: 0, 1;
+    -fx-background-radius: 6px, 5px;
+    -fx-effect: dropshadow(three-pass-box, rgba(0, 0, 0, 0.25), 12, 0, 0, 3);
+}
+
+.summary .hyperlink {
+    -fx-padding: 1px 0;
+}
+
+.summary .scroll-pane {
+    -fx-padding: 0;
+    -fx-background-insets: 0;
+    -fx-background-color: transparent;
 }
 
 .trail .hyperlink {
@@ -89,6 +125,12 @@
 
 .small {
     -fx-font-size: 0.88em;
+}
+
+/* A small button, but the letters of its menu have the usual size */
+.saved-values > .label {
+    -fx-font-size: 0.88em;
+    -fx-padding: 3px 8px;
 }
 
 .failure {
@@ -276,6 +318,61 @@
 
 .text-lines .match {
     -fx-background-color: -color-warning-subtle;
+}
+
+/* The endpoints which are open */
+
+.endpoint-tabs {
+    -fx-tab-max-width: 280px;
+}
+
+/* Only the side in use has the colour of the theme */
+.endpoint-tabs:inactive {
+    -color-tab-border-selected: -color-border-default;
+}
+
+/* The commands */
+
+.palette-glass {
+    -fx-padding: 70px 20px 20px 20px;
+    -fx-background-color: rgba(0, 0, 0, 0.2);
+}
+
+.palette {
+    -fx-pref-width: 720px;
+    -fx-padding: 10px;
+    -fx-spacing: 8px;
+    -fx-background-color: -color-border-default, -color-bg-default;
+    -fx-background-insets: 0, 1;
+    -fx-background-radius: 8px, 7px;
+    -fx-effect: dropshadow(three-pass-box, rgba(0, 0, 0, 0.3), 20, 0, 0, 4);
+}
+
+/* It has the keys from the beginning, so its hint must be seen with them too */
+.palette .text-field:focused {
+    -fx-prompt-text-fill: -color-fg-subtle;
+}
+
+.palette .list-view {
+    -fx-border-width: 0;
+}
+
+.palette .list-cell {
+    -fx-padding: 0 8px;
+    -fx-background-color: transparent;
+    -fx-border-width: 0;
+}
+
+.palette .list-cell:filled:hover {
+    -fx-background-color: -color-bg-subtle;
+}
+
+.palette .list-cell:filled:selected {
+    -fx-background-color: -color-accent-subtle;
+}
+
+.palette-category {
+    -fx-pref-width: 84px;
 }
 
 /* The settings */

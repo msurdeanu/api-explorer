@@ -73,18 +73,17 @@ public final class RequestBuilder {
         if (!server.matches("(?i)https?://.+")) {
             throw new ApiException("The address of the server must start with http:// or https://");
         }
-        try {
-            final var separator = path.contains("?") ? "&" : "?";
-            return URI.create(server + path + (query.isEmpty() ? "" : separator + String.join("&", query)));
-        } catch (IllegalArgumentException exception) {
-            throw new ApiException("Not a valid address: " + exception.getMessage(), exception);
-        }
+        final var separator = path.contains("?") ? "&" : "?";
+        return WebAddress.parse(server + path + (query.isEmpty() ? "" : separator + String.join("&", query)));
     }
 
     private void addParameter(Parameter parameter, List<String> values) {
         switch (parameter.place()) {
             case QUERY -> addToQuery(parameter, values);
-            case HEADER -> headers.add(new Header(parameter.name(), String.join(",", values)));
+            case HEADER -> {
+                headers.removeIf(header -> header.name().equalsIgnoreCase(parameter.name()));
+                headers.add(new Header(parameter.name(), String.join(",", values)));
+            }
             case COOKIE -> cookies.add(parameter.name() + "=" + join(parameter, values));
             default -> {
                 // Those of the path are already in it, and those of the form are in the body
@@ -102,10 +101,9 @@ public final class RequestBuilder {
 
     private void addCredentials(SecurityScheme scheme, String secret) {
         switch (scheme.kind()) {
-            case BASIC -> headers.add(new Header("Authorization",
-                "Basic " + Base64.getEncoder().encodeToString(secret.getBytes(StandardCharsets.UTF_8))));
+            case BASIC -> addMissing("Authorization", "Basic " + Base64.getEncoder().encodeToString(secret.getBytes(StandardCharsets.UTF_8)));
             case API_KEY -> addKey(scheme, secret.strip());
-            default -> headers.add(new Header("Authorization", "Bearer " + secret.strip().replaceFirst("(?i)^bearer\\s+", "")));
+            default -> addMissing("Authorization", "Bearer " + secret.strip().replaceFirst("(?i)^bearer\\s+", ""));
         }
     }
 
@@ -113,7 +111,16 @@ public final class RequestBuilder {
         switch (scheme.place()) {
             case QUERY -> query.add(encode(scheme.parameterName()) + "=" + encode(key));
             case COOKIE -> cookies.add(scheme.parameterName() + "=" + encode(key));
-            default -> headers.add(new Header(scheme.parameterName(), key));
+            default -> addMissing(scheme.parameterName(), key);
+        }
+    }
+
+    /**
+     * Most servers refuse a header which is there twice, for instance one filled in as a parameter and also in Authorize.
+     */
+    private void addMissing(String name, String value) {
+        if (headers.stream().noneMatch(header -> header.name().equalsIgnoreCase(name))) {
+            headers.add(new Header(name, value));
         }
     }
 

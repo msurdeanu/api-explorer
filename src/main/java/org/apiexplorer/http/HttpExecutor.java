@@ -5,6 +5,7 @@ import org.apiexplorer.domain.ApiException;
 import org.apiexplorer.json.Json;
 import tools.jackson.databind.JsonNode;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.UnknownHostException;
@@ -14,9 +15,9 @@ import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.NoSuchFileException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -32,6 +33,8 @@ import javax.net.ssl.SSLException;
 @RequiredArgsConstructor
 public class HttpExecutor {
 
+    /** How a PDF begins. Unlike the other binary files, it may look like a text for a long time. */
+    private static final byte[] PDF = "%PDF-".getBytes(StandardCharsets.US_ASCII);
     private static final Pattern CHARSET = Pattern.compile("charset=\"?([^\\s;\"]+)");
     /** A larger body would leave no memory for what is made from it. */
     private static final long MAX_BODY = Math.min(Integer.MAX_VALUE, Runtime.getRuntime().maxMemory() / 6);
@@ -89,7 +92,7 @@ public class HttpExecutor {
             case RequestBody.Form form when form.isMultipart() -> {
                 final var boundary = "----ApiExplorer" + UUID.randomUUID().toString().replace("-", "");
                 contentType += "; boundary=" + boundary;
-                yield BodyPublishers.ofByteArray(FormEncoder.encodeMultipart(form.fields(), boundary));
+                yield FormEncoder.encodeMultipart(form.fields(), boundary);
             }
             case RequestBody.Form form -> BodyPublishers.ofString(FormEncoder.encodeQuery(form.fields()));
         };
@@ -120,10 +123,10 @@ public class HttpExecutor {
     }
 
     private static boolean isBinary(ApiResponse response) {
-        if (response.isImage()) {
+        final var body = response.body();
+        if (response.isImage() || body.length > PDF.length && Arrays.equals(body, 0, PDF.length, PDF, 0, PDF.length)) {
             return true;
         }
-        final var body = response.body();
         for (int i = 0; i < Math.min(body.length, 1000); i++) {
             if (body[i] == 0) {
                 return true;
@@ -152,7 +155,7 @@ public class HttpExecutor {
                 + "\nFor a test server with its own certificate, see Settings, Trust all certificates.";
             case IOException found when String.valueOf(found.getMessage()).contains("exceeds capacity") -> "The response has more than " + MAX_BODY / 1_000_000
                 + " MB, which do not fit in the memory of the application. Ask for less data, or start it with more memory (-Xmx).";
-            case NoSuchFileException _ -> "The file does not exist: " + exception.getMessage();
+            case FileNotFoundException _ -> "The file does not exist: " + String.valueOf(exception.getMessage()).replaceFirst(" not found$", "");
             default -> exception.getMessage() == null ? exception.toString() : exception.getMessage();
         };
     }

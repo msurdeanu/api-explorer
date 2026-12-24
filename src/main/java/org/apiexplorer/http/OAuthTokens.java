@@ -141,11 +141,7 @@ public class OAuthTokens {
         if (!address.matches("(?i)https?://.+")) {
             throw new ApiException("The address of the token must start with http:// or https://. Enter it in Authorize.");
         }
-        try {
-            return URI.create(address);
-        } catch (IllegalArgumentException exception) {
-            throw new ApiException("Not a valid address: " + address, exception);
-        }
+        return WebAddress.parse(address);
     }
 
     /**

@@ -3,6 +3,7 @@ package org.apiexplorer.http;
 import org.apiexplorer.domain.ApiException;
 import org.apiexplorer.domain.Environment;
 import org.apiexplorer.domain.OAuthLogin;
+import org.apiexplorer.json.Json;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -87,25 +88,61 @@ public final class Variables {
 
     private RequestBody fillBody(RequestBody body) {
         return switch (body) {
-            case RequestBody.Text text -> new RequestBody.Text(text.contentType(), fillText(text.text()));
+            case RequestBody.Text text -> new RequestBody.Text(text.contentType(), fillText(text.text(), text.contentType()));
             case RequestBody.Form form -> new RequestBody.Form(form.contentType(), fillFields(form.fields()));
             default -> body;
         };
     }
 
     private List<RequestBody.Field> fillFields(List<RequestBody.Field> fields) {
-        return fields.stream().map(field -> new RequestBody.Field(field.name(), fillText(field.text()), field.file(), field.type())).toList();
+        return fields.stream().map(field -> new RequestBody.Field(field.name(), fillText(field.text(), field.type()), field.file(), field.type()))
+            .toList();
     }
 
     private String fillText(String text) {
-        return PLACEHOLDER.matcher(text).replaceAll(found -> {
-            final var value = values.get(found.group(1));
-            if (value == null) {
-                missing.add(found.group(1));
-                return "";
-            }
-            return Matcher.quoteReplacement(value);
-        });
+        return PLACEHOLDER.matcher(text).replaceAll(found -> Matcher.quoteReplacement(find(found.group(1))));
+    }
+
+    /**
+     * Between the quotes of a JSON text, a value with a quote or with a backslash has to be written as JSON wants it.
+     */
+    private String fillText(String text, String contentType) {
+        if (!contentType.contains("json")) {
+            return fillText(text);
+        }
+        final var result = new StringBuilder();
+        final var matcher = PLACEHOLDER.matcher(text);
+        var position = 0;
+        var quoted = false;
+        while (matcher.find()) {
+            quoted ^= isQuoteOpened(text, position, matcher.start());
+            final var value = find(matcher.group(1));
+            result.append(text, position, matcher.start()).append(quoted ? Json.escape(value) : value);
+            position = matcher.end();
+        }
+        return result.append(text, position, text.length()).toString();
+    }
+
+    /**
+     * Whether a part of a JSON text has an odd number of quotes, without those after a backslash.
+     */
+    private static boolean isQuoteOpened(String text, int start, int end) {
+        var odd = false;
+        var position = start;
+        while (position < end) {
+            odd ^= text.charAt(position) == '"';
+            position += text.charAt(position) == '\\' ? 2 : 1;
+        }
+        return odd;
+    }
+
+    private String find(String name) {
+        final var value = values.get(name);
+        if (value == null) {
+            missing.add(name);
+            return "";
+        }
+        return value;
     }
 
 }

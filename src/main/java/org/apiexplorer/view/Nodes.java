@@ -9,11 +9,14 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Small pieces used all over the window.
  */
 final class Nodes {
+
+    private static final Map<String, String> SHORT_METHODS = Map.of("DELETE", "DEL", "OPTIONS", "OPT");
 
     private Nodes() {
     }
@@ -41,6 +44,16 @@ final class Nodes {
 
     static Label methodBadge(String method) {
         return badge(method, "method", "method-" + method.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * The same width for all the methods, to be put one under the other.
+     */
+    static Label smallMethodBadge(String method) {
+        final var badge = methodBadge(method);
+        badge.setText(SHORT_METHODS.getOrDefault(method, method));
+        badge.getStyleClass().add("method-small");
+        return badge;
     }
 
     static Region space() {

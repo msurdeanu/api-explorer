@@ -4,13 +4,17 @@ import org.apiexplorer.domain.Api;
 import org.apiexplorer.domain.ApiException;
 import org.apiexplorer.domain.Environment;
 import org.apiexplorer.domain.FileNames;
+import org.apiexplorer.domain.RequestValues;
+import org.apiexplorer.domain.SavedValues;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -131,6 +135,105 @@ class WorkspaceFilesTest {
     }
 
     @Test
+    void opensTheRestWhenAFileCannotBeRead() throws IOException {
+        // As some editors save the name Brașov
+        final var notUnicode = "name: Bra\u00BAov\nserver: https://x.test\n".getBytes(StandardCharsets.ISO_8859_1);
+        Files.write(file("environments/other.yaml"), notUnicode);
+        Files.createDirectories(directory.resolve("apis/second"));
+        Files.write(directory.resolve("apis/second/api.yaml"), notUnicode);
+
+        final var workspace = files.read(directory);
+
+        assertThat(workspace.apis()).extracting(Api::id).containsExactly("orders");
+        assertThat(workspace.apis().getFirst().environments()).extracting(Environment::id).containsExactly("test", "production");
+        assertThat(workspace.problems()).hasSize(2).allMatch(problem -> problem.contains("UTF-8"))
+            .anyMatch(problem -> problem.startsWith("apis/orders/environments/other.yaml: ")).anyMatch(problem -> problem.startsWith("apis/second/api.yaml: "));
+        assertThat(files.isChanged(directory)).isFalse();
+
+        Files.writeString(file("environments/other.yaml"), "name: Brașov\nserver: https://x.test\n");
+        assertThat(files.isChanged(directory)).isTrue();
+        assertThat(files.read(directory).problems()).hasSize(1);
+
+        Files.write(directory.resolve("workspace.yaml"), notUnicode);
+        assertThatThrownBy(() -> files.read(directory)).isInstanceOf(ApiException.class).hasMessageContaining("workspace.yaml").hasMessageContaining("UTF-8");
+    }
+
+    @Test
+    void keepsTheSavedValuesInFilesOfTheirOwn() throws IOException {
+        final var saved = saved("client", "Test client", "{\n  \"city\": \"Iași\"\n}");
+        files.write(directory, ORDERS, ORDERS.withValues(List.of(saved)));
+
+        assertThat(file("values/client.yaml")).content().isEqualTo("""
+            name: Test client
+            endpoint: POST /orders/{id}
+            parameters:
+              path:
+                id: '{{customerId}}'
+              query:
+                on: yes
+                code: 007
+            headers: 'X-Request-Id: 42'
+            body: |-
+              {
+                "city": "Iași"
+              }
+            """);
+        final var read = new WorkspaceFiles().read(directory);
+        assertThat(read.problems()).isEmpty();
+        assertThat(read.apis().getFirst().values()).containsExactly(saved);
+
+        // Only what is different is written again, and the comments stay
+        final var text = Files.readString(file("values/client.yaml"));
+        Files.writeString(file("values/client.yaml"), "# Ask Ana\n" + text.replace("code: 007", "code: 007 # the new one"));
+        final var api = files.read(directory).apis().getFirst();
+        files.write(directory, api, api.withValues(List.of(saved("client", "Ana", "{}"))));
+        assertThat(file("values/client.yaml")).content().startsWith("# Ask Ana\nname: Ana\n").contains("code: 007 # the new one", "body: '{}'");
+        assertThat(files.isChanged(directory)).isFalse();
+
+        files.write(directory, files.read(directory).apis().getFirst(), ORDERS);
+        assertThat(file("values/client.yaml")).doesNotExist();
+        assertThat(file("environments/test.yaml")).exists();
+    }
+
+    @Test
+    void keepsAnyTextOfABodyAsItIs() {
+        final var texts = List.of("", " ", "\n", "null", "007", "~", "  indented\n\tand tabs \n\n", "a\rb\n", "# no comment", "😀 ș\n: -", "a\u0001b\nc", "---\n...\n",
+            "\u00a0x\u2028y\nz", "{\"long\": \"" + "word ".repeat(400) + "\"}\n");
+        for (final var text : texts) {
+            files.write(directory, ORDERS, ORDERS.withValues(List.of(saved("odd", "Odd", text))));
+            assertThat(new WorkspaceFiles().read(directory).apis().getFirst().values()).first()
+                .extracting(values -> values.values().body()).as(text).isEqualTo(text);
+        }
+    }
+
+    @Test
+    void refusesValuesWhichCouldNotBeReadAgain() {
+        final var large = ORDERS.withValues(List.of(saved("large", "Large", "x".repeat(2_000_001))));
+
+        assertThatThrownBy(() -> files.write(directory, ORDERS, large)).isInstanceOf(ApiException.class).hasMessageContaining("2 MB");
+        assertThat(file("values/large.yaml")).doesNotExist();
+    }
+
+    @Test
+    void readsSavedValuesWrittenByHand() throws IOException {
+        Files.createDirectories(file("values"));
+        Files.writeString(file("values/b.yaml"), "endpoint: GET /orders\nparameters:\n  query:\n    from: 2026-01-10\n    page:\n");
+        Files.writeString(file("values/a.yaml"), "name: No endpoint\n");
+        Files.writeString(file("values/c.yml"), "endpoint: GET /orders\n");
+
+        final var workspace = files.read(directory);
+
+        assertThat(workspace.apis().getFirst().values()).containsExactly(
+            new SavedValues("b", "b", "GET /orders", new RequestValues(Map.of("query", Map.of("from", "2026-01-10")), "", null)));
+        assertThat(workspace.problems()).containsExactlyInAnyOrder("apis/orders/values/a.yaml: endpoint is missing, such as GET /orders",
+            "apis/orders/values/c.yml: the name of the file must end with .yaml");
+        assertThat(files.findValueIds(directory, "orders")).containsExactly("a", "b", "c");
+
+        files.delete(directory, workspace.apis().getFirst());
+        assertThat(file("values")).isDirectoryContaining("glob:**/c.yml").isDirectoryNotContaining("glob:**/{a,b}.yaml");
+    }
+
+    @Test
     void doesNotReachFilesOutsideTheWorkspace() throws IOException {
         for (final var source : List.of("../../secret.json", "C:\\\\Users\\\\x.json", "\\\\\\\\server\\\\share", "file:///etc/passwd")) {
             Files.writeString(file("api.yaml"), "source: \"" + source + "\"\n");
@@ -165,6 +268,16 @@ class WorkspaceFilesTest {
         assertThat(FileNames.create("TEST", "api", List.of("Test", "test-2"))).isEqualTo("test-3");
         assertThat(FileNames.create("...", "api", List.of())).isEqualTo("api");
         assertThat(FileNames.create("CON", "api", List.of())).isEqualTo("con-2");
+    }
+
+    private static SavedValues saved(String id, String name, String body) {
+        final var query = new LinkedHashMap<String, String>();
+        query.put("on", "yes");
+        query.put("code", "007");
+        final var parameters = new LinkedHashMap<String, Map<String, String>>();
+        parameters.put("path", Map.of("id", "{{customerId}}"));
+        parameters.put("query", query);
+        return new SavedValues(id, name, "POST /orders/{id}", new RequestValues(parameters, "X-Request-Id: 42", body));
     }
 
     private Path file(String name) {

@@ -16,6 +16,7 @@ import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.control.Tooltip;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.input.KeyCode;
@@ -27,6 +28,7 @@ import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
 import javafx.util.Duration;
 import lombok.extern.slf4j.Slf4j;
+import org.apiexplorer.domain.ApiException;
 import org.apiexplorer.http.ApiRequest;
 import org.apiexplorer.http.CurlFormatter;
 import org.apiexplorer.http.Header;
@@ -71,6 +73,7 @@ final class ResponsePane extends BorderPane {
     private RawText raw;
     /** The tab the user has chosen, which stays chosen for the next answer. */
     private String chosenTab = "";
+    private final TableInput tableInput = new TableInput();
     private JsonSearch jsonSearch = JsonSearch.NONE;
     private Task<JsonSearch> searching;
 
@@ -90,6 +93,8 @@ final class ResponsePane extends BorderPane {
         searchDelay.setOnFinished(_ -> search());
         expandButton.setOnAction(_ -> tree.expandAll());
         collapseButton.setOnAction(_ -> tree.collapseAll());
+        // Their names are cut in a narrow window
+        List.of(expandButton, collapseButton).forEach(button -> button.setTooltip(new Tooltip(button.getText())));
         saveButton.setOnAction(_ -> save());
         List.of(expandButton, collapseButton, saveButton).forEach(button -> button.getStyleClass().add(Styles.SMALL));
 
@@ -106,6 +111,10 @@ final class ResponsePane extends BorderPane {
             updateBar();
             showSearch();
         });
+        showStart();
+    }
+
+    void showStart() {
         showMessage("Press Send (Ctrl+Enter) to call the endpoint.");
     }
 
@@ -151,8 +160,9 @@ final class ResponsePane extends BorderPane {
             Nodes.label(formatSize(response.body().length), "hint"),
             Nodes.label(response.header("Content-Type"), "hint"),
             Nodes.label(environment, "hint"));
-        // In a narrow window, the content type and the environment are cut first
-        summary.getChildren().stream().limit(3).map(Region.class::cast).forEach(label -> label.setMinWidth(USE_PREF_SIZE));
+        // In a narrow window, the content type is cut first
+        final var type = summary.getChildren().get(3);
+        summary.getChildren().stream().filter(label -> label != type).map(Region.class::cast).forEach(label -> label.setMinWidth(USE_PREF_SIZE));
 
         final var created = createTabs(settings);
         tabs.getTabs().setAll(created);
@@ -176,12 +186,43 @@ final class ResponsePane extends BorderPane {
         searchField.selectAll();
     }
 
+    /**
+     * What can be done with the response, or nothing while there is none.
+     */
+    List<Command> commands() {
+        if (content == null) {
+            return List.of();
+        }
+        final var found = new ArrayList<Command>();
+        if (table != null) {
+            // They are about the table, so it must be seen
+            table.commands().forEach(command -> found.add(new Command(command.category(), command.name(), () -> {
+                tabs.getSelectionModel().selectFirst();
+                command.action().run();
+            }).withHint(command.hint())));
+        }
+        if (TREE.equals(shownTab())) {
+            found.add(new Command(Command.RESPONSE, "Expand all", expandButton::fire));
+            found.add(new Command(Command.RESPONSE, "Collapse", collapseButton::fire));
+        }
+        tabs.getTabs().stream().filter(tab -> !tab.isSelected())
+            .forEach(tab -> found.add(new Command(Command.RESPONSE, "Show " + tabKey(tab), () -> tabs.getSelectionModel().select(tab))));
+        final var sent = request;
+        found.add(new Command(Command.RESPONSE, "Copy the request as cURL", () -> Nodes.copy(CurlFormatter.format(sent))));
+        if (content.response().body().length > 0) {
+            found.add(new Command(Command.RESPONSE, "Save the response…", this::save).withHint("As it was received"));
+        }
+        return found;
+    }
+
     private List<Tab> createTabs(ViewSettings settings) {
         final var response = content.response();
         final var created = new ArrayList<Tab>();
         final var json = content.model() != null;
         if (json && settings.table()) {
-            table = new JsonExplorer(content, settings);
+            table = new JsonExplorer(content, settings, tableInput);
+            // From the beginning, so that nothing flickers
+            table.fit(getWidth());
             created.add(new Tab(TABLE, table));
         }
         if (json && settings.tree()) {
@@ -312,7 +353,8 @@ final class ResponsePane extends BorderPane {
     }
 
     private void save() {
-        final var response = content.response();
+        final var saved = content;
+        final var response = saved.response();
         final var chooser = new FileChooser();
         final var type = response.contentType().replaceFirst(";.*", "").strip();
         final var extension = response.json() != null ? "json" : type.contains("/") && !"application/octet-stream".equals(type)
@@ -322,12 +364,18 @@ final class ResponsePane extends BorderPane {
         if (file == null) {
             return;
         }
-        try {
-            Files.write(file.toPath(), response.body());
-        } catch (IOException exception) {
-            log.warn("The response could not be saved.", exception);
-            summary.getChildren().add(Nodes.label("Could not be saved: " + exception.getMessage(), "failure"));
-        }
+        Background.run(() -> {
+            try {
+                return Files.write(file.toPath(), response.body());
+            } catch (IOException exception) {
+                throw new ApiException("Could not be saved: " + exception.getMessage(), exception);
+            }
+        }, _ -> { }, failure -> {
+            log.warn("The response was not saved in {}. {}", file, failure);
+            if (content == saved) {
+                summary.getChildren().add(Nodes.label(failure, "failure"));
+            }
+        });
     }
 
     private static Node createRequestText(ApiRequest request) {

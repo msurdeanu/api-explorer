@@ -3,6 +3,7 @@ package org.apiexplorer.service;
 import lombok.RequiredArgsConstructor;
 import org.apiexplorer.domain.ApiException;
 import org.apiexplorer.domain.FileNames;
+import org.apiexplorer.domain.HandyEndpoints;
 import org.apiexplorer.domain.Workspace;
 import org.apiexplorer.storage.DataDirectory;
 import org.apiexplorer.storage.WorkspaceArchive;
@@ -11,7 +12,6 @@ import org.apiexplorer.storage.WorkspaceListFile;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -63,8 +63,7 @@ public class WorkspaceService {
     public synchronized Workspace open(Path directory) {
         final var path = directory.toAbsolutePath().normalize();
         final var workspace = files.read(path);
-        final var entry = findEntry(path);
-        update(path, new WorkspaceListFile.Entry(workspace.name(), entry.api(), entry.environments()));
+        update(path, findEntry(path).withName(workspace.name()));
         return workspace;
     }
 
@@ -139,8 +138,7 @@ public class WorkspaceService {
     }
 
     public synchronized void selectApi(Path directory, String apiId) {
-        final var entry = findEntry(directory);
-        update(directory, new WorkspaceListFile.Entry(entry.name(), apiId, entry.environments()));
+        update(directory, findEntry(directory).withApi(apiId));
     }
 
     /**
@@ -151,14 +149,22 @@ public class WorkspaceService {
     }
 
     public synchronized void selectEnvironment(Path directory, String apiId, String environmentId) {
-        final var entry = findEntry(directory);
-        final var environments = new HashMap<>(entry.environments());
-        environments.put(apiId, environmentId);
-        update(directory, new WorkspaceListFile.Entry(entry.name(), entry.api(), environments));
+        update(directory, findEntry(directory).withEnvironment(apiId, environmentId));
+    }
+
+    /**
+     * The favorite and the recent endpoints of an API.
+     */
+    public HandyEndpoints findEndpoints(Path directory, String apiId) {
+        return findEntry(directory).endpoints().getOrDefault(apiId, HandyEndpoints.NONE);
+    }
+
+    public synchronized void saveEndpoints(Path directory, String apiId, HandyEndpoints endpoints) {
+        update(directory, findEntry(directory).withEndpoints(apiId, endpoints));
     }
 
     private WorkspaceListFile.Entry findEntry(Path directory) {
-        return readList().workspaces().getOrDefault(directory.toString(), new WorkspaceListFile.Entry("", null, null));
+        return readList().workspaces().getOrDefault(directory.toString(), WorkspaceListFile.Entry.NONE);
     }
 
     /**

@@ -10,7 +10,9 @@ import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
 import javafx.scene.control.SplitPane;
 import javafx.scene.control.TextField;
+import javafx.scene.control.Tooltip;
 import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyCombination;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
@@ -19,15 +21,19 @@ import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import org.apiexplorer.domain.ApiException;
 import org.apiexplorer.domain.Environment;
+import org.apiexplorer.domain.HandyEndpoints;
 import org.apiexplorer.domain.SettingKey;
 import org.apiexplorer.http.HttpExecutor;
 import org.apiexplorer.http.OAuthTokens;
 import org.apiexplorer.openapi.Operation;
 import org.apiexplorer.service.SettingService;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * The content of the window: the workspace, the API and its endpoints on the left, and next to them the endpoint in use.
@@ -35,12 +41,15 @@ import java.util.Map;
 public class MainView extends BorderPane {
 
     private static final String EXAMPLE = "https://petstore3.swagger.io/api/v3/openapi.json";
+    private static final KeyCombination SEARCH = Command.shortcut(KeyCode.K);
+    private static final KeyCombination PALETTE = Command.shortcut(KeyCode.P, KeyCombination.SHIFT_DOWN);
 
     private final HttpExecutor httpExecutor;
     private final OAuthTokens tokens;
     private final SettingService settingService;
     private final EndpointTree endpoints;
     private final WorkspaceBar workspaceBar;
+    private final SettingsButton settingsButton;
 
     private final TextField search = new TextField();
     private final BorderPane content = new BorderPane();
@@ -50,11 +59,11 @@ public class MainView extends BorderPane {
     private final Label server = Nodes.label("", "hint");
     private final HBox toolbar = new HBox(12);
 
-    /** What was opened of each API. */
-    private final Map<ApiSession, OpenApi> opened = new IdentityHashMap<>();
+    /** What was opened of each API. What was filled in is still there when the user comes back to it. */
+    private final Map<ApiSession, EndpointTabs> opened = new IdentityHashMap<>();
+    private final CommandPalette palette = new CommandPalette(this::commands, this::operations, this::openFromPalette);
     /** The API in use, or null. */
     private ApiSession session;
-    private EndpointView shown;
 
     public MainView(HttpExecutor httpExecutor, OAuthTokens tokens, SettingService settingService, EndpointTree endpoints,
                     WorkspaceBar workspaceBar, SettingsButton settingsButton, String version) {
@@ -63,17 +72,22 @@ public class MainView extends BorderPane {
         this.settingService = settingService;
         this.endpoints = endpoints;
         this.workspaceBar = workspaceBar;
+        this.settingsButton = settingsButton;
 
         createToolbar();
-        final var sidebar = createSidebar(settingsButton, version);
+        final var sidebar = createSidebar(version);
         SplitPane.setResizableWithParent(sidebar, false);
         final var split = new SplitPane(sidebar, content);
         split.setDividerPositions(0.24);
         setCenter(split);
+        getChildren().add(palette);
         addEventFilter(KeyEvent.KEY_PRESSED, this::handleShortcut);
 
-        settingsButton.setOnChanged(() -> opened.values().forEach(api -> api.views.values().forEach(EndpointView::applySettings)));
+        settingsButton.setOnChanged(() -> opened.values().forEach(EndpointTabs::applySettings));
         endpoints.setOnSelected(this::open);
+        endpoints.setOnOpenedInTab(operation -> opened.get(session).openNew(operation));
+        endpoints.setOnOpenedBeside(operation -> opened.get(session).openBeside(operation));
+        endpoints.setOnFavoriteToggled(operation -> session.toggleFavorite(operation));
         workspaceBar.setOnOpened(this::show);
         workspaceBar.setOnClosed(this::close);
         show(null);
@@ -87,44 +101,112 @@ public class MainView extends BorderPane {
         final var changed = session != newSession;
         session = newSession;
         if (session == null) {
-            shown = null;
             content.setTop(null);
             content.setCenter(workspaceBar.hasApis() ? new StackPane(Nodes.label("Choose an API on the left.", "hint")) : createWelcome());
-            endpoints.setOperations(List.of(), null);
+            endpoints.setOperations(List.of(), null, HandyEndpoints.NONE);
             return;
         }
         showEnvironments();
         if (!changed) {
             return;
         }
+        if (palette.isOpen()) {
+            // What is in it is about another API
+            palette.close();
+        }
         final var document = session.document();
         title.setText(document.title() + (document.version().isEmpty() ? "" : "  " + document.version()));
         content.setTop(toolbar);
         search.clear();
-        final var api = opened.computeIfAbsent(session, _ -> new OpenApi());
-        endpoints.setOperations(document.operations(), api.operation);
-        if (api.operation == null) {
-            shown = null;
-            content.setCenter(new StackPane(Nodes.label("Choose an endpoint on the left, or press Ctrl+K to search for one.", "hint")));
-        } else {
-            open(api.operation);
-        }
+        final var tabs = opened.computeIfAbsent(session, this::createTabs);
+        final var current = tabs.current();
+        endpoints.setOperations(document.operations(), current == null ? null : current.operation(), session.endpoints().get());
+        content.setCenter(tabs);
+    }
+
+    private EndpointTabs createTabs(ApiSession added) {
+        added.endpoints().addListener((_, _, changed) -> {
+            if (added == session) {
+                endpoints.setEndpoints(changed);
+            }
+        });
+        return new EndpointTabs(operation -> new EndpointView(added, operation, httpExecutor, tokens, settingService,
+            this::editEnvironments, workspaceBar), view -> {
+            if (added == session) {
+                endpoints.select(view == null ? null : view.operation());
+            }
+        });
     }
 
     private void close(ApiSession closed) {
-        final var api = opened.remove(closed);
-        if (api != null) {
-            api.views.values().forEach(closed.responses()::forget);
+        final var tabs = opened.remove(closed);
+        if (tabs != null) {
+            tabs.close();
         }
     }
 
     private void open(Operation operation) {
-        final var current = session;
-        final var api = opened.get(current);
-        api.operation = operation;
-        shown = api.views.computeIfAbsent(operation, _ -> new EndpointView(current, operation, httpExecutor, tokens, settingService,
-            this::editEnvironments));
-        content.setCenter(shown);
+        opened.get(session).open(operation);
+    }
+
+    private void openFromPalette(Operation operation) {
+        open(operation);
+        opened.get(session).focusCurrent();
+    }
+
+    private List<Operation> operations() {
+        return session == null ? List.of() : session.document().operations();
+    }
+
+    /**
+     * What can be done now, wherever it is in the window.
+     */
+    private List<Command> commands() {
+        final var found = new ArrayList<Command>();
+        if (session != null) {
+            final var tabs = opened.get(session);
+            session.others().forEach(environment -> found.add(new Command(Command.ENVIRONMENT, "Switch to " + environment.name(), () -> use(environment))
+                .withHint((environment.production() ? "Production · " : "") + environment.server())));
+            found.add(new Command(Command.ENVIRONMENT, "Edit the environments…", this::editEnvironments));
+            found.add(new Command(Command.ENVIRONMENT, "Authorize…", this::askCredentials).withHint("For " + session.environment().name()));
+            if (tabs.current() != null) {
+                found.addAll(tabs.current().commands());
+            }
+            found.addAll(createValuesCommands());
+            found.addAll(tabs.commands());
+        }
+        found.addAll(workspaceBar.commands());
+        found.add(new Command(Command.WINDOW, "Settings…", settingsButton::fire).withHint("Theme, tabs of a response, proxy"));
+        found.add(new Command(Command.WINDOW, "Search the endpoints", this::focusSearch).withKeys(SEARCH));
+        return found;
+    }
+
+    /**
+     * The saved values, first those of the endpoint in use. The others open their endpoint too.
+     */
+    private List<Command> createValuesCommands() {
+        final var current = opened.get(session).current();
+        final var byKey = operations().stream().collect(Collectors.toMap(Operation::key, operation -> operation, (first, _) -> first));
+        return session.values().get().stream().filter(saved -> byKey.containsKey(saved.endpoint()))
+            .sorted(Comparator.comparing(saved -> current == null || !current.operation().key().equals(saved.endpoint())))
+            .map(saved -> new Command(Command.VALUES, "Fill in " + saved.name(), () -> {
+                openFromPalette(byKey.get(saved.endpoint()));
+                opened.get(session).current().fill(saved);
+            }).withHint(saved.endpoint())).toList();
+    }
+
+    private void focusSearch() {
+        search.requestFocus();
+        search.selectAll();
+    }
+
+    /**
+     * Makes room for the palette over everything else.
+     */
+    @Override
+    protected void layoutChildren() {
+        super.layoutChildren();
+        palette.resizeRelocate(0, 0, getWidth(), getHeight());
     }
 
     private void showEnvironments() {
@@ -133,12 +215,14 @@ public class MainView extends BorderPane {
         environments.setOnAction(null);
         environments.getItems().setAll(session.environments().get().environments());
         environments.setValue(current);
-        environments.setOnAction(_ -> {
-            workspaceBar.select(session, environments.getValue());
-            showEnvironments();
-        });
+        environments.setOnAction(_ -> use(environments.getValue()));
         server.setText(current.server());
         Nodes.show(production, current.production());
+    }
+
+    private void use(Environment environment) {
+        workspaceBar.select(session, environment);
+        showEnvironments();
     }
 
     private void editEnvironments() {
@@ -165,24 +249,27 @@ public class MainView extends BorderPane {
     }
 
     private void handleShortcut(KeyEvent event) {
-        if (event.getCode() == KeyCode.F11 && shown != null) {
-            shown.toggleRequest();
-            event.consume();
-        }
-        if (!event.isShortcutDown()) {
+        final var typed = !event.isControlDown() && !event.isMetaDown() && !event.getCode().isFunctionKey();
+        if (typed) {
             return;
         }
-        if (event.getCode() == KeyCode.K) {
-            search.requestFocus();
-            search.selectAll();
+        if (PALETTE.match(event)) {
             event.consume();
-        } else if (event.getCode() == KeyCode.F && shown != null) {
-            shown.focusSearch();
-            event.consume();
-        } else if (event.getCode() == KeyCode.ENTER && shown != null) {
-            shown.send();
-            event.consume();
+            if (palette.isOpen()) {
+                palette.close();
+            } else {
+                palette.open();
+            }
+            return;
         }
+        if (palette.isOpen()) {
+            // The rest of the window waits
+            return;
+        }
+        commands().stream().filter(command -> command.isFor(event)).findFirst().ifPresent(command -> {
+            event.consume();
+            command.action().run();
+        });
     }
 
     private void createToolbar() {
@@ -201,7 +288,7 @@ public class MainView extends BorderPane {
         toolbar.getStyleClass().addAll("toolbar", "main-toolbar");
     }
 
-    private VBox createSidebar(SettingsButton settingsButton, String version) {
+    private VBox createSidebar(String version) {
         search.setPromptText("Search endpoints (Ctrl+K)");
         search.textProperty().addListener((_, _, text) -> endpoints.filter(text));
         search.setOnAction(_ -> endpoints.selectFirst());
@@ -214,7 +301,11 @@ public class MainView extends BorderPane {
         });
         VBox.setVgrow(endpoints, Priority.ALWAYS);
 
-        final var footer = new HBox(10, settingsButton, Nodes.space(), Nodes.label(version, "hint", "small"));
+        final var commandsButton = new Button("Commands");
+        commandsButton.setMinWidth(USE_PREF_SIZE);
+        commandsButton.setTooltip(new Tooltip("Everything from the keyboard (" + PALETTE.getDisplayText() + ")"));
+        commandsButton.setOnAction(_ -> palette.open());
+        final var footer = new HBox(10, settingsButton, commandsButton, Nodes.space(), Nodes.label(version, "hint", "small"));
         footer.setAlignment(Pos.CENTER_LEFT);
         final var sidebar = new VBox(workspaceBar, search, endpoints, footer);
         sidebar.getStyleClass().add("sidebar");
@@ -231,17 +322,6 @@ public class MainView extends BorderPane {
             example);
         box.setAlignment(Pos.CENTER);
         return box;
-    }
-
-    /**
-     * What was opened of an API. What was filled in is still there when the user comes back to it.
-     */
-    private static final class OpenApi {
-
-        private final Map<Operation, EndpointView> views = new IdentityHashMap<>();
-        /** The last one opened, or null. */
-        private Operation operation;
-
     }
 
 }

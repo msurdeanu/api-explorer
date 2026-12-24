@@ -13,7 +13,9 @@ public final class CurlFormatter {
 
     public static String format(ApiRequest request) {
         final var parts = new ArrayList<String>();
-        parts.add("curl -X " + request.method() + " " + quote(request.uri().toString()));
+        // With -X HEAD, curl waits for a body which does not come
+        final var headOnly = "HEAD".equals(request.method()) && request.body() instanceof RequestBody.None;
+        parts.add("curl " + (headOnly ? "--head " : "-X " + request.method() + " ") + quote(request.uri().toString()));
         request.headers().forEach(header -> parts.add("-H " + quote(header.name() + ": " + header.value())));
         final var hasContentType = request.headers().stream().anyMatch(header -> "Content-Type".equalsIgnoreCase(header.name()));
         final var body = request.body();
@@ -38,11 +40,18 @@ public final class CurlFormatter {
 
     private static String formatField(RequestBody.Field field) {
         if (field.file() != null) {
-            return "-F " + quote(field.name() + "=@" + field.file());
+            return "-F " + quote(field.name() + "=@" + quoteValue(field.file().toString()));
         }
         return field.type().isEmpty()
             ? "--form-string " + quote(field.name() + "=" + field.text())
-            : "-F " + quote(field.name() + "=" + field.text() + ";type=" + field.type());
+            : "-F " + quote(field.name() + "=" + quoteValue(field.text()) + ";type=" + field.type());
+    }
+
+    /**
+     * For curl, a semicolon or a comma ends a value which is not between quotes.
+     */
+    private static String quoteValue(String text) {
+        return '"' + text.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
     }
 
     private static String quote(String text) {

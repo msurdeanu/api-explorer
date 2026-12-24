@@ -97,7 +97,7 @@ final class SettingsDialog extends Dialog<Map<SettingKey, String>> {
                 createSwitch(SettingKey.OPEN_LAST_DOCUMENT, "Open the last API at start")),
             createSection("Memory",
                 createSwitch(SettingKey.KEEP_RESPONSES, "Keep the responses of the other endpoints"),
-                Nodes.wrapped("When it is off, only the last response stays in memory.", "hint", "small")),
+                Nodes.wrapped("When it is off, only the responses you see and the last one stay in memory.", "hint", "small")),
             createSection("Network",
                 Nodes.label("Proxy"), proxy,
                 Nodes.wrapped("When it is empty, the one of the operating system counts. This computer is always reached directly.", "hint", "small"),

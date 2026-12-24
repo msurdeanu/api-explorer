@@ -116,13 +116,18 @@ public final class JsonLocation {
             final var label = place.label();
             if (place.parent == null || place.parent.getNode().isArray()) {
                 path.append(label);
-            } else if (SIMPLE_NAME.matcher(label).matches()) {
-                path.append('.').append(label);
             } else {
-                path.append("['").append(label.replace("\\", "\\\\").replace("'", "\\'")).append("']");
+                path.append(step(label));
             }
         }
         return path.toString();
+    }
+
+    /**
+     * A property as a step of a JSONPath.
+     */
+    static String step(String property) {
+        return SIMPLE_NAME.matcher(property).matches() ? "." + property : "['" + property.replace("\\", "\\\\").replace("'", "\\'") + "']";
     }
 
 }

@@ -5,9 +5,12 @@ import javafx.beans.property.SimpleObjectProperty;
 import org.apiexplorer.domain.Environment;
 import org.apiexplorer.domain.EnvironmentList;
 import org.apiexplorer.domain.EnvironmentSecrets;
+import org.apiexplorer.domain.HandyEndpoints;
 import org.apiexplorer.domain.OAuthLogin;
+import org.apiexplorer.domain.SavedValues;
 import org.apiexplorer.http.Variables;
 import org.apiexplorer.openapi.ApiDocument;
+import org.apiexplorer.openapi.Operation;
 import org.apiexplorer.service.SecretService;
 
 import java.nio.file.Path;
@@ -19,13 +22,17 @@ import java.util.Map;
  * An API open in the window, with what counts for all its endpoints.
  *
  * @param directory the workspace of the API
+ * @param endpoints the favorite and the recent ones
+ * @param values    the saved values of the endpoints
  * @param responses the answers which are still in memory, of all the APIs
  */
-record ApiSession(Path directory, String apiId, ApiDocument document, ObjectProperty<EnvironmentList> environments, SecretService secretService,
-                  KeptResponses responses) {
+record ApiSession(Path directory, String apiId, ApiDocument document, ObjectProperty<EnvironmentList> environments,
+                  ObjectProperty<HandyEndpoints> endpoints, ObjectProperty<List<SavedValues>> values, SecretService secretService, KeptResponses responses) {
 
-    ApiSession(Path directory, String apiId, ApiDocument document, EnvironmentList environments, SecretService secretService, KeptResponses responses) {
-        this(directory, apiId, document, new SimpleObjectProperty<>(environments), secretService, responses);
+    ApiSession(Path directory, String apiId, ApiDocument document, EnvironmentList environments, HandyEndpoints endpoints, SecretService secretService,
+               KeptResponses responses) {
+        this(directory, apiId, document, new SimpleObjectProperty<>(environments), new SimpleObjectProperty<>(endpoints),
+            new SimpleObjectProperty<>(List.of()), secretService, responses);
     }
 
     /**
@@ -42,6 +49,19 @@ record ApiSession(Path directory, String apiId, ApiDocument document, ObjectProp
 
     void select(Environment environment) {
         environments.set(new EnvironmentList(environment.id(), environments.get().environments()));
+    }
+
+    boolean isFavorite(Operation operation) {
+        return endpoints.get().isFavorite(operation.key());
+    }
+
+    void toggleFavorite(Operation operation) {
+        final var current = endpoints.get();
+        endpoints.set(isFavorite(operation) ? current.withoutFavorite(operation.key()) : current.withFavorite(operation.key()));
+    }
+
+    void addRecent(Operation operation) {
+        endpoints.set(endpoints.get().withRecent(operation.key()));
     }
 
     EnvironmentSecrets secretsOf(Environment environment) {
@@ -69,11 +89,17 @@ record ApiSession(Path directory, String apiId, ApiDocument document, ObjectProp
      */
     void acceptServer(Environment environment) {
         final var secrets = secretsOf(environment);
-        save(environment, secrets.variables(), secrets.credentials(), secrets.logins());
+        save(environment, new EnvironmentSecrets(Variables.origin(withSecrets(environment)), secrets.variables(), secrets.credentials(), secrets.logins()));
     }
 
+    /**
+     * Keeps what the user has entered in Authorize. When the server is another one than before, the user may not know it, so
+     * it is not accepted here and the next request still asks.
+     */
     void saveCredentials(Environment environment, Map<String, String> credentials, Map<String, OAuthLogin> logins) {
-        save(environment, secretsOf(environment).variables(), credentials, logins);
+        final var saved = secretsOf(environment);
+        final var origin = isServerChanged(environment) ? saved.origin() : Variables.origin(withSecrets(environment));
+        save(environment, new EnvironmentSecrets(origin, saved.variables(), credentials, logins));
     }
 
     /**
@@ -100,9 +126,8 @@ record ApiSession(Path directory, String apiId, ApiDocument document, ObjectProp
         secretService.save(directory, apiId, secrets);
     }
 
-    private void save(Environment environment, Map<String, String> variables, Map<String, String> credentials, Map<String, OAuthLogin> logins) {
-        final var origin = Variables.origin(fill(environment, variables));
-        secretService.save(directory, apiId, Map.of(environment.id(), new EnvironmentSecrets(origin, variables, credentials, logins)));
+    private void save(Environment environment, EnvironmentSecrets secrets) {
+        secretService.save(directory, apiId, Map.of(environment.id(), secrets));
     }
 
     private static Environment fill(Environment environment, Map<String, String> values) {

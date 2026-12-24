@@ -55,7 +55,7 @@ public class FirstWorkspace {
                 problems.add(source + " was not added: " + exception.getMessage());
             }
         }
-        return new Result(new WorkspaceListFile.Entry(NAME, ids.isEmpty() ? null : ids.getFirst(), chosen), List.copyOf(problems));
+        return new Result(new WorkspaceListFile.Entry(NAME, ids.isEmpty() ? null : ids.getFirst(), chosen, Map.of()), List.copyOf(problems));
     }
 
     private Map<String, EnvironmentList> readEnvironments(List<String> problems) {

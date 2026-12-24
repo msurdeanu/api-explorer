@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.apiexplorer.domain.Api;
 import org.apiexplorer.domain.ApiException;
 import org.apiexplorer.http.HttpClients;
+import org.apiexplorer.http.WebAddress;
 
 import java.io.IOException;
 import java.net.URI;
@@ -14,6 +15,7 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * Reads a document from a web address or from a file.
@@ -35,7 +37,7 @@ public class DocumentLoader {
         if (!Api.isRemote(source)) {
             return parse(source, readFile(source), null);
         }
-        final var location = createUri(source);
+        final var location = WebAddress.parse(source);
         final var response = get(location);
         if (response.statusCode() != 200) {
             throw new ApiException("The server answered with the status " + response.statusCode() + " for " + source);
@@ -43,11 +45,14 @@ public class DocumentLoader {
         if (!isPage(response.body())) {
             return parse(source, response.body(), response.uri());
         }
-        final var root = source.replaceFirst("(?i)/(swagger|docs|redoc|index\\.html).*$", "").replaceFirst("/+$", "");
-        for (final var path : USUAL_PATHS) {
-            final var candidate = get(createUri(root + path));
-            if (candidate.statusCode() == 200 && !isPage(candidate.body())) {
-                return parse(root + path, candidate.body(), candidate.uri());
+        final var server = location.getScheme() + "://" + location.getRawAuthority();
+        final var folder = server + location.getRawPath().replaceFirst("(?i)/(swagger|docs|redoc|index\\.html).*$", "").replaceFirst("/+$", "");
+        for (final var root : Stream.of(folder, server).distinct().toList()) {
+            for (final var path : USUAL_PATHS) {
+                final var candidate = get(WebAddress.parse(root + path));
+                if (candidate.statusCode() == 200 && !isPage(candidate.body())) {
+                    return parse(root + path, candidate.body(), candidate.uri());
+                }
             }
         }
         throw new ApiException("This is a web page, and no document was found next to it. Enter the address of the JSON or YAML document.");
@@ -70,14 +75,6 @@ public class DocumentLoader {
         } catch (IOException exception) {
             final var reason = exception.getMessage() == null ? "Is the server started?" : exception.getMessage();
             throw new ApiException("Could not read " + uri + ". " + reason, exception);
-        }
-    }
-
-    private static URI createUri(String address) {
-        try {
-            return URI.create(address);
-        } catch (IllegalArgumentException exception) {
-            throw new ApiException("Not a valid address: " + address, exception);
         }
     }
 

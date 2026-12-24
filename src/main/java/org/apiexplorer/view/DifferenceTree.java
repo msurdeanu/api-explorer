@@ -16,6 +16,7 @@ import org.apiexplorer.json.JsonLocation;
 import org.apiexplorer.json.JsonSearch;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -28,6 +29,8 @@ final class DifferenceTree extends TreeTableView<Difference> {
     private static final List<String> ROW_STYLES = List.of("diff-changed", "diff-first", "diff-second");
     /** With more differences than this, the branches stay closed. */
     private static final int MAX_OPEN = 500;
+    /** The tree is slow with many rows next to each other, so those of a longer list are put in groups. */
+    private static final int MAX_GROUP = 1000;
 
     private final String firstName;
     private final String secondName;
@@ -110,9 +113,23 @@ final class DifferenceTree extends TreeTableView<Difference> {
         public ObservableList<TreeItem<Difference>> getChildren() {
             if (!filled) {
                 filled = true;
-                super.getChildren().setAll(getValue().children().stream().map(child -> new Item(child, open)).toList());
+                super.getChildren().setAll(group(getValue().children()).stream().map(child -> new Item(child, open)).toList());
             }
             return super.getChildren();
+        }
+
+        private static List<Difference> group(List<Difference> children) {
+            if (children.size() <= MAX_GROUP) {
+                return children;
+            }
+            final var groups = new ArrayList<Difference>();
+            for (int start = 0; start < children.size(); start += MAX_GROUP) {
+                final var group = children.subList(start, Math.min(children.size(), start + MAX_GROUP));
+                final var same = group.stream().allMatch(child -> child.kind() == Difference.Kind.SAME);
+                groups.add(new Difference(group.getFirst().name() + " … " + group.getLast().name(), same ? Difference.Kind.SAME : Difference.Kind.INSIDE,
+                    null, null, group, false));
+            }
+            return groups;
         }
 
     }
@@ -135,7 +152,10 @@ final class DifferenceTree extends TreeTableView<Difference> {
                     // Nothing different in the row itself
                 }
             }
-            setContextMenu(createMenu(difference));
+            // A group has no value of its own
+            if (difference.first() != null || difference.second() != null) {
+                setContextMenu(createMenu(difference));
+            }
         }
 
         private ContextMenu createMenu(Difference difference) {

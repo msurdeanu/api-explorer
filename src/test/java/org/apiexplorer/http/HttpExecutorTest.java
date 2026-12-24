@@ -21,6 +21,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -92,6 +93,32 @@ class HttpExecutorTest {
     }
 
     @Test
+    void sendsAHeaderOnlyOnce() {
+        final var accept = parameter("accept", Place.HEADER, ValueKind.SINGLE, "");
+        final var authorization = parameter("Authorization", Place.HEADER, ValueKind.SINGLE, "");
+        final var schemes = List.of(new SecurityScheme("login", SecurityScheme.Kind.BASIC, Place.HEADER, "", ""),
+            new SecurityScheme("key", SecurityScheme.Kind.BEARER, Place.HEADER, "", ""));
+        final var credentials = Map.of("login", "me:secret", "key", "abc");
+
+        final var both = new RequestInput(address, Map.of(ID, List.of("1"), accept, List.of("text/csv")), new RequestBody.None(), List.of(), credentials);
+        assertThat(RequestBuilder.build(operation(), schemes, both).headers())
+            .containsExactly(new Header("accept", "text/csv"), new Header("Authorization", "Basic bWU6c2VjcmV0"));
+
+        final var own = new RequestInput(address, Map.of(ID, List.of("1"), authorization, List.of("mine")), new RequestBody.None(), List.of(), credentials);
+        assertThat(RequestBuilder.build(operation(), schemes, own).headers()).containsExactly(new Header("Accept", "*/*"), new Header("Authorization", "mine"));
+    }
+
+    @Test
+    void doesNotShowADocumentAsText() throws InterruptedException {
+        answer("/one", 200, "application/pdf", "%PDF-1.4\n%âãÏÓ\n");
+        // A mistake, sent by a server which usually sends a document there
+        answer("/two", 500, "application/pdf", "{\"error\": 1}");
+
+        assertThat(executor.send(request("/one"))).returns("", ApiResponse::text).returns(null, ApiResponse::json);
+        assertThat(executor.send(request("/two")).json()).hasToString("{\"error\":1}");
+    }
+
+    @Test
     void sendsToSeveralServersAtOnce() throws InterruptedException {
         answer("/one/items/1", 200, "application/json", "{\"a\": 1}");
         answer("/two/items/1", 200, "text/plain", "x\ny");
@@ -144,6 +171,19 @@ class HttpExecutorTest {
         assertThat(document.source()).isEqualTo(address + "/shop/v3/api-docs");
         assertThat(document.servers()).containsExactly(address + "/shop");
         assertThatThrownBy(() -> loader.load(address + "/nothing")).isInstanceOf(ApiException.class).hasMessageContaining("404");
+        // Java does not take such a name
+        assertThatThrownBy(() -> loader.load("http://my_server:8080/v3/api-docs")).isInstanceOf(ApiException.class).hasMessageContaining("my_server");
+    }
+
+    @Test
+    void findsTheDocumentAtTheRootOfTheServer() throws InterruptedException {
+        answer("/ui/swagger-ui/", 200, "text/html", "<!DOCTYPE html><html></html>");
+        answer("/v3/api-docs", 200, "application/yaml", "openapi: 3.0.0\npaths: {}\n");
+        answer("/", 404, "text/plain", "no");
+
+        final var document = new DocumentLoader(clients, new OpenApiParser()).load(address + "/ui/swagger-ui/").document();
+
+        assertThat(document.source()).isEqualTo(address + "/v3/api-docs");
     }
 
     @Test
@@ -156,6 +196,26 @@ class HttpExecutorTest {
               -H 'Accept: */*' \\
               -H 'Content-Type: application/json' \\
               --data-raw '{"a":"it'\\''s"}'""");
+    }
+
+    @Test
+    void writesACurlCommandWithoutABody() {
+        final var uri = URI.create("http://a.test/");
+
+        // With -X, curl would wait for the body which the header announces
+        assertThat(CurlFormatter.format(new ApiRequest("HEAD", uri, List.of(), new RequestBody.None()))).isEqualTo("curl --head 'http://a.test/'");
+    }
+
+    @Test
+    void writesACurlCommandWithAForm() {
+        final var form = new RequestBody.Form("multipart/form-data", List.of(new RequestBody.Field("title", "@a;b", null, ""),
+            new RequestBody.Field("data", "{\"a\": \"x;y\\n\"}", null, "application/json"), new RequestBody.Field("file", "", Path.of("a;b, c.txt"), "")));
+
+        assertThat(CurlFormatter.format(new ApiRequest("POST", URI.create("http://a.test/"), List.of(), form))).isEqualTo("""
+            curl -X POST 'http://a.test/' \\
+              --form-string 'title=@a;b' \\
+              -F 'data="{\\"a\\": \\"x;y\\\\n\\"}";type=application/json' \\
+              -F 'file=@"a;b, c.txt"'""");
     }
 
     private ApiRequest request(String root) {

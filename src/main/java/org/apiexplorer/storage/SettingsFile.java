@@ -78,19 +78,22 @@ public class SettingsFile {
     }
 
     private void load() {
-        final var current = TextFiles.read(file);
-        if (Objects.equals(current, text)) {
-            return;
-        }
-        text = current;
-        sections = Map.of();
-        problem = "";
+        final var before = problem;
         try {
+            final var current = TextFiles.read(file);
+            if (problem.isEmpty() && Objects.equals(current, text)) {
+                return;
+            }
+            text = current;
             sections = current == null ? Map.of() : YamlText.read(current);
+            problem = "";
         } catch (ApiException exception) {
             // Not a reason to stop the application
-            log.warn("The default settings are used.", exception);
+            sections = Map.of();
             problem = "There is a mistake in " + file + ", so the default settings are used. " + exception.getMessage();
+            if (!problem.equals(before)) {
+                log.warn("The default settings are used.", exception);
+            }
         }
     }
 

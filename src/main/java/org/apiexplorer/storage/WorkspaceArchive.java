@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -24,20 +25,25 @@ public class WorkspaceArchive {
     private static final String NAME = "[^/\\\\:*?\"<>|\\p{Cntrl}.][^/\\\\:*?\"<>|\\p{Cntrl}]*";
     /** Nothing else is taken out of an archive, which may come from anybody. */
     private static final Pattern EXPECTED = Pattern.compile("workspace\\.yaml|"
-        + "apis/" + NAME + "/(" + NAME + "\\.(yaml|yml|json)|environments/" + NAME + "\\.yaml)");
+        + "apis/" + NAME + "/(" + NAME + "\\.(yaml|yml|json)|(environments|values)/" + NAME + "\\.yaml)");
     private static final long MAX_SIZE = 200_000_000;
     private static final int MAX_FILES = 10_000;
 
     private final WorkspaceFiles files;
 
     public void write(Workspace workspace, Path archive) {
-        try (var zip = new ZipOutputStream(Files.newOutputStream(archive), StandardCharsets.UTF_8)) {
-            for (final var file : files.findFiles(workspace)) {
-                zip.putNextEntry(new ZipEntry(workspace.directory().relativize(file).toString().replace('\\', '/')));
-                Files.copy(file, zip);
-                zip.closeEntry();
+        final var temporary = archive.resolveSibling(archive.getFileName() + ".tmp");
+        try {
+            try (var zip = new ZipOutputStream(Files.newOutputStream(temporary), StandardCharsets.UTF_8)) {
+                for (final var file : files.findFiles(workspace)) {
+                    zip.putNextEntry(new ZipEntry(workspace.directory().relativize(file).toString().replace('\\', '/')));
+                    Files.copy(file, zip);
+                    zip.closeEntry();
+                }
             }
+            Files.move(temporary, archive, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException exception) {
+            TextFiles.delete(temporary);
             throw new ApiException("The archive could not be saved: " + archive, exception);
         }
     }

@@ -74,11 +74,24 @@ final class IndexedArray extends ArrayNode {
         }
 
         private JsonNode read(int index) {
-            final var next = index + 1 < starts.length ? starts[index + 1] : end;
-            try (var parser = reader.createParser(text, starts[index], next - starts[index])) {
+            try (var parser = reader.createParser(text, starts[index], findEnd(index) - starts[index])) {
                 parser.nextToken();
                 return reader.readTree(parser);
             }
+        }
+
+        /**
+         * Where the comma or the bracket after an item is. A number must be read without it.
+         */
+        private int findEnd(int index) {
+            if (index + 1 == starts.length) {
+                return end - 1;
+            }
+            var place = starts[index + 1] - 1;
+            while (text[place] != ',') {
+                place--;
+            }
+            return place;
         }
 
         private final class ItemIterator implements Iterator<JsonNode> {

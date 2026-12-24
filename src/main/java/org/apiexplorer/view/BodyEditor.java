@@ -105,6 +105,58 @@ final class BodyEditor extends BorderPane {
         return current.isBlank() ? new RequestBody.None() : new RequestBody.Text(type, current);
     }
 
+    /**
+     * The fields of a body which is not a text, or null.
+     */
+    ParameterForm fields() {
+        return fields;
+    }
+
+    /**
+     * The body as a text, or null when it has fields.
+     */
+    String text() {
+        if (fields != null) {
+            return null;
+        }
+        return form != null && formChanged ? form.text() : text.getText();
+    }
+
+    /**
+     * Puts another text in place of the body, in the view which is shown.
+     */
+    void fill(String newText) {
+        show(newText, form != null);
+    }
+
+    /**
+     * Fills in the same as in the editor of the same body.
+     */
+    void copyFrom(BodyEditor other) {
+        if (fields != null) {
+            fields.copyFrom(other.fields);
+            return;
+        }
+        var copied = other.text.getText();
+        try {
+            copied = other.text();
+        } catch (ApiException _) {
+            // Something in the form is not finished, so it is as it was before
+        }
+        show(copied, other.form != null);
+    }
+
+    private void show(String newText, boolean asForm) {
+        form = null;
+        text.setText(newText);
+        if (asForm && (newText.isBlank() || BodyText.parse(newText).isPresent())) {
+            showForm(readText());
+        } else {
+            showText();
+        }
+        select();
+    }
+
     private void fillBar(HBox bar) {
         final var views = new ToggleGroup();
         formButton.setToggleGroup(views);

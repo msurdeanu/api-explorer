@@ -94,6 +94,23 @@ final class ComparisonPane extends BorderPane {
         }
     }
 
+    /**
+     * What can be done with the comparison, or with the answer of it which is shown.
+     */
+    List<Command> commands() {
+        final var found = new ArrayList<Command>();
+        switch (tabs.getSelectionModel().getSelectedIndex()) {
+            case 1 -> found.addAll(firstResponse.commands());
+            case 2 -> found.addAll(secondResponse.commands());
+            default -> found.add(new Command(Command.RESPONSE, onlyDifferences.isSelected() ? "Show also what is the same" : "Show only the differences",
+                onlyDifferences::fire));
+        }
+        tabs.getTabs().stream().filter(tab -> !tab.isSelected())
+            .forEach(tab -> found.add(new Command(Command.RESPONSE, "Show " + tab.getText(), () -> tabs.getSelectionModel().select(tab))
+                .withHint("Of the comparison")));
+        return found;
+    }
+
     private void createOptions(Set<String> identifiers) {
         onlyDifferences.setSelected(true);
         onlyDifferences.setOnAction(_ -> showDifference());
